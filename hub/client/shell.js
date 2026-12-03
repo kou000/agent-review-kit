@@ -303,7 +303,7 @@
       el.phaseSteps.appendChild(step);
     });
 
-    renderUnits(units);
+    renderUnits(units, session.unitsDisplay);
     el.statusNote.textContent = st.note || '';
     el.statusNote.title = st.note || '';
     renderWaiting();
@@ -332,20 +332,26 @@
   // （スキルの SKILL.md を読み直して Step 5 から進める指示）をエージェントに届ける
   const UNIT_STATE_LABEL = { pending: '未着手', started: '着手済み', 'mr-created': 'MR 作成済み', done: '完了' };
 
-  function renderUnits(units) {
+  // display（set-units --units-title / --start-button）で見出しとボタンの文言を差し替えられる
+  function renderUnits(units, display) {
+    const title = (display && display.title) || null;
+    const startLabel = (display && display.startButton) || '開始';
     el.units.hidden = units.length === 0;
     if (units.length === 0) unitsMenuOpen = false;
     const finished = units.filter((u) => u.state === 'mr-created' || u.state === 'done').length;
     el.unitsCount.textContent = `${finished}/${units.length}`;
+    if (el.unitsBtn.firstChild && el.unitsBtn.firstChild.nodeType === Node.TEXT_NODE) {
+      el.unitsBtn.firstChild.textContent = `${title || '作業'} `;
+    }
     el.unitsBtn.classList.toggle('has-pending', units.some((u) => u.state === 'pending'));
     el.unitsMenu.hidden = !unitsMenuOpen;
-    const key = JSON.stringify([units, startingUnitKey]);
+    const key = JSON.stringify([units, startingUnitKey, title, startLabel]);
     if (key === unitsKey) return;
     unitsKey = key;
     el.unitsMenu.textContent = '';
     const head = document.createElement('div');
     head.className = 'units-head';
-    head.textContent = '作業の単位（MR ごとの状態）';
+    head.textContent = title || '作業の単位（MR ごとの状態）';
     el.unitsMenu.appendChild(head);
     for (const unit of units) {
       const hover = `${unit.key}: ${unit.label}`;
@@ -384,19 +390,23 @@
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'unit-start';
-        btn.textContent = startingUnitKey === unit.key ? '開始中…' : '開始';
-        btn.title = `${hover} を開始`;
+        btn.textContent = startingUnitKey === unit.key ? `${startLabel}中…` : startLabel;
+        btn.title = `${hover}: ${startLabel}`;
         btn.disabled = startingUnitKey !== null;
-        btn.addEventListener('click', () => startUnit(unit));
+        btn.addEventListener('click', () => startUnit(unit, startLabel));
         row.appendChild(btn);
       }
       el.unitsMenu.appendChild(row);
     }
   }
 
-  function startUnit(unit) {
+  function startUnit(unit, startLabel = '開始') {
     if (startingUnitKey) return;
-    if (!window.confirm(`${unit.key}: ${unit.label} を開始しますか？`)) return;
+    const question =
+      startLabel === '開始'
+        ? `${unit.key}: ${unit.label} を開始しますか？`
+        : `${unit.key}: ${unit.label}\n\n「${startLabel}」を実行しますか？`;
+    if (!window.confirm(question)) return;
     startingUnitKey = unit.key;
     render();
     api(`/api/session/${encodeURIComponent(sessionId)}/start-unit`, {

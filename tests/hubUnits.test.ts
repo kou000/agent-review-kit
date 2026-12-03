@@ -106,6 +106,23 @@ test('スキルが設定されていなければ、スキル名なしで SKILL.m
   assert.ok(!body.includes('null') && !body.includes('undefined'));
 });
 
+test('set-units --start-message があれば、開始コメントの本文を差し替え、{key}・{label} を置き換えて【開始】を付ける', () => {
+  const body = server.startUnitBody(
+    { key: 'PR1346', label: '[QAX-1062] 会社ごとに利用を許可したい' },
+    { name: 'my-review-inbox-tb', path: '/home/u/.claude/skills/my-review-inbox-tb/SKILL.md' },
+    { title: 'レビュー依頼', startButton: 'レビューする', startMessage: '「{label}」（{key}）のレビューを始めてください' }
+  );
+  assert.equal(body, '【開始】「[QAX-1062] 会社ごとに利用を許可したい」（PR1346）のレビューを始めてください');
+});
+
+test('差し替えが無ければ（display が空・startMessage が null）既定の本文のまま', () => {
+  const skill = { name: 'my-feature-ct', path: '/p/SKILL.md' };
+  const unit = { key: 'MR1', label: 'a' };
+  const expected = server.startUnitBody(unit, skill);
+  assert.equal(server.startUnitBody(unit, skill, null), expected);
+  assert.equal(server.startUnitBody(unit, skill, { title: 'x', startButton: null, startMessage: null }), expected);
+});
+
 function runHub(stateDir: string, args: string[]) {
   const r = spawnSync(process.execPath, [hubCli, ...args], {
     encoding: 'utf8',
@@ -163,7 +180,11 @@ test('set-units は --plan-tab を保存し、省略時は前回の値を引き�
   store.removeTab('UNITS-5', 'plan');
   assert.equal(store.unitsPlanTabOf(store.loadSession('UNITS-5')), null);
 
-  assert.deepEqual(store.setUnits('UNITS-5', [], null), { units: [], planTab: null });
+  assert.deepEqual(store.setUnits('UNITS-5', [], null), {
+    units: [],
+    planTab: null,
+    display: { title: null, startButton: null, startMessage: null },
+  });
   assert.equal(store.loadSession('UNITS-5').unitsPlanTab, null);
   fs.rmSync(stateDir, { recursive: true, force: true });
 });
@@ -214,5 +235,36 @@ test('set-units を --plan-tab なしで登録すると、出力と stderr に d
   const cleared = runHub(stateDir, ['set-units', '--session', 'UNITS-7', '--clear']);
   assert.equal(cleared.out.planTab, null);
   assert.equal(cleared.out.warning, undefined);
+  fs.rmSync(stateDir, { recursive: true, force: true });
+});
+
+test('set-units の見出し・ボタン・本文の差し替えは保存され、省略時は引き継ぎ、--clear で消え、空文字は拒む', () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-hub-units-'));
+  const store = loadStore(stateDir);
+  const { session } = store.createSession('UNITS-8', 'テスト', undefined, undefined);
+  store.addTab('UNITS-8', { id: 'inbox', type: 'ark-doc', projectDir: session.docspaceDir, docId: 'inbox' });
+
+  const set = runHub(stateDir, [
+    'set-units', '--session', 'UNITS-8', '--plan-tab', 'inbox', '--unit', 'PR1:a',
+    '--units-title', 'レビュー依頼', '--start-button', 'レビューする', '--start-message', '「{label}」（{key}）のレビューを始めてください',
+  ]);
+  assert.equal(set.code, 0);
+  const expected = { title: 'レビュー依頼', startButton: 'レビューする', startMessage: '「{label}」（{key}）のレビューを始めてください' };
+  assert.deepEqual(set.out.display, expected);
+
+  // 一覧だけ置き換えても差し替えは残る（plan-tab と同じ）
+  const inherited = runHub(stateDir, ['set-units', '--session', 'UNITS-8', '--unit', 'PR1:a', '--unit', 'PR2:b']);
+  assert.deepEqual(inherited.out.display, expected);
+  assert.deepEqual(store.loadSession('UNITS-8').unitsDisplay, expected);
+
+  const empty = runHub(stateDir, ['set-units', '--session', 'UNITS-8', '--unit', 'PR1:a', '--start-button', ' ']);
+  assert.equal(empty.code, 1);
+  assert.deepEqual(store.loadSession('UNITS-8').unitsDisplay, expected);
+
+  const mixed = runHub(stateDir, ['set-units', '--session', 'UNITS-8', '--clear', '--units-title', 'x']);
+  assert.equal(mixed.code, 1);
+
+  const cleared = runHub(stateDir, ['set-units', '--session', 'UNITS-8', '--clear']);
+  assert.deepEqual(cleared.out.display, { title: null, startButton: null, startMessage: null });
   fs.rmSync(stateDir, { recursive: true, force: true });
 });

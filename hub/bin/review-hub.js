@@ -22,7 +22,8 @@ function usage() {
     '  set-waiting --session <id> --clear              返事待ち一覧を空にする',
     '  set-units --session <id> --unit "<key>:<label>" [--unit ...]  作業の単位（MR1・MR2…）を丸ごと置き換える（同じ key の状態は引き継ぐ。ステータスバーに開始ボタン）',
     '            [--plan-tab <tabId>]                  開始ボタンの【開始】コメントを投稿する計画タブ（登録済みの ark-doc タブ。省略時は前回の値を引き継ぐ。無ければ docspace の全体コメント）',
-    '  set-units --session <id> --clear                作業の単位と plan-tab を空にする',
+    '            [--units-title <t>] [--start-button <t>] [--start-message <t>]  一覧の見出し・開始ボタンの文言・【開始】コメントの本文（{key}・{label} を置き換える）を差し替える。省略時は前回の値を引き継ぐ',
+    '  set-units --session <id> --clear                作業の単位・plan-tab・見出しと文言の差し替えを空にする',
     '  set-unit --session <id> --key <key> --state <pending|started|mr-created|done> [--mr <text>]  作業の単位の状態を更新する',
     '  interrupt --session <id> [--note <t>] [--all]    中断を記録し、このセッションの ark serve・wait-comments を停止（--all: 全セッション・全 hub を停止）',
     '  resume --session <id>                            中断状態を解除（再開時に実行）',
@@ -258,16 +259,28 @@ async function main() {
       if (!args.clear && values.length === 0) fail('--unit or --clear is required');
       if (args.planTab === true) fail('--plan-tab requires a value');
       if (args.clear && args.planTab !== undefined) fail('--clear and --plan-tab cannot be used together');
+      const displayFlags = { unitsTitle: 'title', startButton: 'startButton', startMessage: 'startMessage' };
+      const display = {};
+      for (const [flag, key] of Object.entries(displayFlags)) {
+        if (args[flag] === true) fail(`--${flag.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)} requires a value`);
+        if (args.clear && args[flag] !== undefined) fail(`--clear cannot be used with display options`);
+        display[key] = args.clear ? null : args[flag];
+      }
       store.requireSession(args.session);
-      // --plan-tab 省略時は前回の値を引き継ぐ（--clear は消す）
-      const { units, planTab } = store.setUnits(args.session, values.map(parseUnit), args.clear ? null : args.planTab);
+      // --plan-tab・見出しと文言の差し替えは、省略時は前回の値を引き継ぐ（--clear は消す）
+      const { units, planTab, display: unitsDisplay } = store.setUnits(
+        args.session,
+        values.map(parseUnit),
+        args.clear ? null : args.planTab,
+        display
+      );
       // 計画タブが無いと【開始】コメントが docspace の全体コメントになり、hub の画面で見えにくい
       const warning =
         !args.clear && !store.unitsPlanTabOf(store.requireSession(args.session))
           ? '--plan-tab の計画タブが無い（未指定・削除済み）ため、開始ボタンの【開始】コメントは docspace の全体コメントになり hub の画面で見えにくくなります。計画タブ（例: add-tab --id plan で登録した ark-doc タブ）を --plan-tab で指定してください'
           : undefined;
       if (warning) process.stderr.write(`warning: ${warning}\n`);
-      out({ status: 'ok', units, planTab, warning });
+      out({ status: 'ok', units, planTab, display: unitsDisplay, warning });
       break;
     }
 
@@ -413,6 +426,7 @@ async function main() {
           waiting: session.waiting || { items: [], updatedAt: null },
           units: session.units || [],
           unitsPlanTab: session.unitsPlanTab || null,
+          unitsDisplay: session.unitsDisplay || null,
           interrupted: session.interrupted || null,
           lastInterrupt: session.lastInterrupt || null,
           pendingApprovals: tabs.filter((t) => t.approval && !t.approval.approvedAt).map((t) => t.approval.label || t.id),

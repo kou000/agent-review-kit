@@ -420,8 +420,11 @@ function mergeUnits(prevUnits, units, now) {
 
 // planTab: 開始ボタンの【開始】コメントを投稿する計画タブの id（unitsPlanTab に持つ）。
 // undefined なら前回の値を引き継ぎ（units の state と同じく、指定し忘れで消えないように）、null なら消す。
-// 指定したタブがそのセッションに登録済みの ark-doc タブでなければ何も保存せずにエラーにする
-function setUnits(sessionId, units, planTab) {
+// 指定したタブがそのセッションに登録済みの ark-doc タブでなければ何も保存せずにエラーにする。
+// display: 一覧の見出し（title）・開始ボタンの文言（startButton）・【開始】コメントの本文（startMessage）。
+// 実装フロー以外（レビュー依頼の一覧など）で使うときに差し替える。各項目は planTab と同じく
+// undefined なら前回の値を引き継ぎ、null なら既定の文言に戻す
+function setUnits(sessionId, units, planTab, display) {
   if (typeof planTab === 'string') validateTabId(planTab);
   const result = mutateSession(sessionId, (session) => {
     if (typeof planTab === 'string') {
@@ -432,13 +435,29 @@ function setUnits(sessionId, units, planTab) {
     session.units = mergeUnits(session.units, units, new Date().toISOString());
     if (planTab !== undefined) session.unitsPlanTab = planTab;
     else if (session.unitsPlanTab === undefined) session.unitsPlanTab = null;
-    return { units: session.units, planTab: session.unitsPlanTab };
+    session.unitsDisplay = mergeUnitsDisplay(session.unitsDisplay, display);
+    return { units: session.units, planTab: session.unitsPlanTab, display: session.unitsDisplay };
   });
   appendEvent(sessionId, 'units', {
     units: result.units.map((u) => ({ key: u.key, label: u.label, state: u.state })),
     planTab: result.planTab,
   });
   return result;
+}
+
+const UNITS_DISPLAY_KEYS = ['title', 'startButton', 'startMessage'];
+
+function mergeUnitsDisplay(prev, display) {
+  const next = { title: null, startButton: null, startMessage: null, ...(prev || {}) };
+  for (const key of UNITS_DISPLAY_KEYS) {
+    const value = display ? display[key] : undefined;
+    if (value === undefined) continue;
+    if (value !== null && (typeof value !== 'string' || !value.trim())) {
+      throw new Error(`units display ${key} must be a non-empty string`);
+    }
+    next[key] = value;
+  }
+  return next;
 }
 
 // 開始ボタンの【開始】コメントの投稿先の計画タブ（unitsPlanTab の ark-doc タブ）。

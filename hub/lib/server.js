@@ -112,7 +112,13 @@ async function postApprovalComment(session, tab, note) {
 // 押しても何も起きていないように見えるため、計画タブを開けばスレッドとエージェントの返信が見える所に置く
 const START_PREFIX = agentWatch.START_PREFIX;
 
-function startUnitBody(unit, skill) {
+// display.startMessage（set-units --start-message）があれば、本文をそれに差し替える。
+// {key}・{label} を単位の値で置き換え、先頭には【開始】を付ける（agentWatch が開始コメントと見分けるため）
+function startUnitBody(unit, skill, display) {
+  if (display && display.startMessage) {
+    const message = display.startMessage.replaceAll('{key}', unit.key).replaceAll('{label}', unit.label);
+    return `${START_PREFIX}${message}`;
+  }
   const head = `${START_PREFIX}「${unit.label}」（${unit.key}）の作業を始めてください`;
   const target =
     skill && skill.name
@@ -135,7 +141,7 @@ function startCommentTarget(session, body) {
 }
 
 async function postStartComment(session, unit) {
-  const target = startCommentTarget(session, startUnitBody(unit, session.skill));
+  const target = startCommentTarget(session, startUnitBody(unit, session.skill, session.unitsDisplay));
   if (!target) return { ok: false, error: 'docspace がありません' };
   const r = await ark.postArkComment(target.projectDir, target.payload);
   if (r.ok) return { ok: true, delivery: { projectDir: target.projectDir, commentId: r.commentId } };

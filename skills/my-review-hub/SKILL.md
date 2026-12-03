@@ -186,7 +186,11 @@ $RH set-units --session TICKET-123 --clear
 - `--plan-tab <タブid>` には計画タブ（手順 4 で `add-tab --id plan` で登録した ark-doc タブ）を指定する。開始ボタンの【開始】コメントの投稿先になる。
   登録済みの ark-doc タブでなければ set-units はエラーになり何も保存しない。省略すると前回の値を引き継ぐ。`--clear` で単位と一緒に消える。
   計画タブが無いまま登録すると、出力の `warning` と stderr に警告が出る（【開始】コメントが docspace の全体コメントになり hub の画面で見えにくい）
-- `status --session` の `units`・`unitsPlanTab` にも出る
+- 実装フロー以外（レビュー依頼の一覧など）で使うときは、`--units-title <見出し>`（ステータスバーのボタン名と一覧の見出し。既定「作業」）・
+  `--start-button <文言>`（開始ボタン。既定「開始」）・`--start-message <本文>`（【開始】コメントの本文。`{key}`・`{label}` を置き換え、先頭に【開始】が付く。
+  既定は下の「SKILL.md を読み直して Step 5 から進める」指示）で差し替える。`--plan-tab` と同じく省略時は前回の値を引き継ぎ、`--clear` で既定に戻る
+  （使用例: `my-review-inbox-tb`）
+- `status --session` の `units`・`unitsPlanTab`・`unitsDisplay` にも出る
 - ボタンを押すと、hub が `--plan-tab` の計画タブのドキュメント宛（ドキュメント全体へのコメント）に【開始】コメントを投稿し、state を `started` にする。
   ユーザーは計画タブを開けばスレッドとして見え、エージェントの返信もそこに付く。`--plan-tab` が未指定、またはそのタブが削除済みなら
   docspace の全体コメントになる
