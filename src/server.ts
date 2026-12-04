@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
 import { generate } from './commands/generate';
+import { definitionHint, moduleHintScore } from './definitionHints';
 import {
   DEFINITION_NAME,
   embedNewSideFromTree,
@@ -437,6 +438,27 @@ const MAX_FILE_VIEW_BYTES = 1024 * 1024;
 // traversal, no .agent-review internals) and a guard against exposing
 // ignored secrets (.env etc.). Returns the /api/file payload shape shared
 // with the standalone /file/<path> page, or null for anything not servable.
+// 定義へジャンプの当たり付けに使う、呼び出し元ファイルの本文。readRepoFile と
+// 同じ条件（runGitLsFiles に載っている・通常ファイル・サイズ上限・バイナリでない）
+// を満たすときだけ返す。ハイライトはしない。
+function readRepoText(projectDir: string, relPath: string): string | null {
+  if (!relPath) return null;
+  try {
+    if (!runGitLsFiles(projectDir).includes(relPath)) return null;
+  } catch {
+    return null;
+  }
+  const abs = path.join(projectDir, relPath);
+  try {
+    const stat = fs.lstatSync(abs);
+    if (!stat.isFile() || stat.size > MAX_FILE_VIEW_BYTES) return null;
+    const buf = fs.readFileSync(abs);
+    return buf.subarray(0, 8000).includes(0) ? null : buf.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
 async function readRepoFile(projectDir: string, relPath: string): Promise<RepoFilePage | null> {
   if (!relPath) return null;
   try {
@@ -1028,7 +1050,18 @@ async function handle(
       json(res, 200, { results: [], truncated: false });
       return;
     }
-    json(res, 200, runGitDefinitionGrep(name, lang, projectDir));
+    const outcome = runGitDefinitionGrep(name, lang, projectDir);
+    // from（クリックしたファイル）と qual（クリック位置の直前の修飾。`a::b` /
+    // `ns`）があれば、import / use 文から名前の出どころを割り出し、各候補に
+    // 一致の度合い（score。大きいほど近い）を付ける。並べ替えは画面側。
+    const from = url.searchParams.get('from') ?? '';
+    const qual = (url.searchParams.get('qual') ?? '').split(/::|\./).filter((q) => DEFINITION_NAME.test(q));
+    const source = from ? readRepoText(projectDir, from) : null;
+    const hint = source === null ? null : definitionHint(lang, from, source, name, qual);
+    json(res, 200, {
+      ...outcome,
+      results: outcome.results.map((r) => ({ ...r, score: hint ? moduleHintScore(hint, r.path) : 0 })),
+    });
     return;
   }
 

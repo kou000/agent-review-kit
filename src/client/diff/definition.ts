@@ -50,7 +50,8 @@ function textIndexOf(td, node, offset) {
   return range.toString().length;
 }
 
-// td の中の (node, offset) 位置にある識別子。
+// td の中の (node, offset) 位置にある識別子と、その直前の修飾（Rust の
+// `a::b::`、TypeScript / Python の `ns.`）。
 function identifierAt(td, node, offset) {
   const text = td.textContent || '';
   const pos = textIndexOf(td, node, offset);
@@ -59,7 +60,9 @@ function identifierAt(td, node, offset) {
   while (start > 0 && IDENT_CHAR.test(text[start - 1])) start--;
   while (end < text.length && IDENT_CHAR.test(text[end])) end++;
   const word = text.slice(start, end);
-  return IDENT.test(word) ? word : null;
+  if (!IDENT.test(word)) return null;
+  const q = /((?:[A-Za-z_][A-Za-z0-9_]*::)+|(?:[A-Za-z_][A-Za-z0-9_]*\.)+)$/.exec(text.slice(0, start));
+  return { name: word, qual: q ? q[1].replace(/(::|\.)$/, '') : '' };
 }
 
 // ファイルパスの形: `/` で区切った 2 つ以上の部分（英数字・`_` `.` `-` `@` と
@@ -112,7 +115,8 @@ function codeCellOf(node) {
   return el ? el.closest('td.code') : null;
 }
 
-// 近いものを先に: 同じファイル → パスの先頭が長く一致する順（同じクレート・
+// 近いものを先に: import / use 文から割り出したモジュールとの一致（score。
+// サーバーが付ける）→ 同じファイル → パスの先頭が長く一致する順（同じクレート・
 // モジュールの定義が上に来る）→ パスと行の順。
 function rankResults(results, fromPath) {
   const fromParts = String(fromPath).split('/');
@@ -123,7 +127,8 @@ function rankResults(results, fromPath) {
     return n;
   }
   return results.slice().sort(function (a, b) {
-    return (b.path === fromPath ? 1 : 0) - (a.path === fromPath ? 1 : 0) ||
+    return (b.score || 0) - (a.score || 0) ||
+      (b.path === fromPath ? 1 : 0) - (a.path === fromPath ? 1 : 0) ||
       shared(b.path) - shared(a.path) ||
       (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) ||
       a.line - b.line;
@@ -146,13 +151,27 @@ function showCandidates(title, results, td, x, y) {
   head.className = 'definition-popup-title';
   head.textContent = title + ' (' + results.length + ')';
   popup.appendChild(head);
+  // 確度が高い候補に ★: import / use 文から割り出したモジュールとの一致
+  // （score）が最も高く、それより低い候補もあるとき、その最高点の候補に付ける。
+  // 全候補が同点（手がかりなし、または区別できない）なら付けない。
+  const scores = results.map(function (r) { return r.score || 0; });
+  const top = Math.max.apply(null, scores);
+  const starred = top > 0 && Math.min.apply(null, scores) < top;
   results.forEach(function (r) {
     const item = document.createElement('button');
     item.type = 'button';
-    item.className = 'definition-popup-item';
+    const likely = starred && (r.score || 0) === top;
+    item.className = 'definition-popup-item' + (likely ? ' definition-popup-likely' : '');
+    if (likely) item.title = 'import / use 文の取り込み元と一致する候補';
     const loc = document.createElement('span');
     loc.className = 'definition-popup-loc';
-    loc.textContent = r.path + ':' + r.line;
+    if (likely) {
+      const star = document.createElement('span');
+      star.className = 'definition-popup-star';
+      star.textContent = '★ ';
+      loc.appendChild(star);
+    }
+    loc.appendChild(document.createTextNode(r.path + ':' + r.line));
     const text = document.createElement('span');
     text.className = 'definition-popup-text';
     text.textContent = r.text.trim();
@@ -189,8 +208,9 @@ function openResults(data, fromPath, td, x, y, candidatesTitle, notFoundTitle, n
   showCandidates(candidatesTitle, results, td, x, y);
 }
 
-function jumpToDefinition(name, lang, fromPath, td, x, y) {
-  api('GET', '/api/definition?name=' + encodeURIComponent(name) + '&lang=' + lang).then(function (data) {
+function jumpToDefinition(name, qual, lang, fromPath, td, x, y) {
+  api('GET', '/api/definition?name=' + encodeURIComponent(name) + '&lang=' + lang +
+    '&from=' + encodeURIComponent(fromPath) + '&qual=' + encodeURIComponent(qual)).then(function (data) {
     openResults(data, fromPath, td, x, y,
       name + ' の定義候補', '定義が見つかりません', name + ' の定義行は見つかりませんでした');
   }).catch(function (err) {
@@ -208,12 +228,13 @@ function jumpToFilePath(filePath, fromPath, td, x, y) {
 }
 
 // 識別子とファイルが揃っていて、そのファイルが対応言語ならジャンプする。
-function tryJump(td, name, x, y) {
-  if (!td || !name) return false;
+// ident は identifierAt の戻り値（{ name, qual }）。
+function tryJump(td, ident, x, y) {
+  if (!td || !ident) return false;
   const fromPath = filePathOf(td);
   const lang = fromPath && langOf(fromPath);
   if (!lang) return false;
-  jumpToDefinition(name, lang, fromPath, td, x, y);
+  jumpToDefinition(ident.name, ident.qual, lang, fromPath, td, x, y);
   return true;
 }
 
@@ -261,8 +282,14 @@ export function setupDefinitionJump(open?: (path: string, line: number, from: an
       return;
     }
     const picked = sel.toString().trim();
-    if (isFilePath(picked) ? tryPathJump(td, picked, rect.left, rect.bottom)
-      : IDENT.test(picked) && tryJump(td, picked, rect.left, rect.bottom)) {
+    if (isFilePath(picked)) {
+      if (tryPathJump(td, picked, rect.left, rect.bottom)) e.preventDefault();
+      return;
+    }
+    // 識別子は選択範囲の端の位置で修飾ごと取り、選択した文字列と一致するときだけ使う。
+    const ident = identifierAt(td, sel.focusNode, sel.focusOffset) ||
+      identifierAt(td, sel.anchorNode, sel.anchorOffset);
+    if (ident && ident.name === picked && tryJump(td, ident, rect.left, rect.bottom)) {
       e.preventDefault();
     }
   });
