@@ -1146,6 +1146,31 @@ test('GET /api/file は ignore 対象ファイル・プロジェクト外パス�
   assert.equal(reviewDir.status, 404);
 });
 
+/* ---------- 定義へジャンプ (GET /api/definition) ---------- */
+
+test('GET /api/definition は識別子でない name と未対応の lang を 400 で拒否する', async () => {
+  for (const bad of ['', '1abc', 'a.b', 'a|b', 'x'.repeat(101)]) {
+    const res = await fetch(`${baseUrl}/api/definition?name=${encodeURIComponent(bad)}&lang=rust`);
+    assert.equal(res.status, 400, bad);
+  }
+  for (const lang of ['', 'go', 'toString']) {
+    const res = await fetch(`${baseUrl}/api/definition?name=Widget&lang=${lang}`);
+    assert.equal(res.status, 400, lang);
+  }
+});
+
+test('GET /api/definition は Rust の定義行を返す', async () => {
+  fs.writeFileSync(path.join(tmp, 'def_sample.rs'), 'fn helper() {}\npub struct Widget;\n');
+  try {
+    const res = await fetch(`${baseUrl}/api/definition?name=Widget&lang=rust`);
+    assert.equal(res.status, 200);
+    const data = (await res.json()) as { results: { path: string; line: number; text: string }[] };
+    assert.deepEqual(data.results, [{ path: 'def_sample.rs', line: 2, text: 'pub struct Widget;' }]);
+  } finally {
+    fs.rmSync(path.join(tmp, 'def_sample.rs'));
+  }
+});
+
 /* ---------- ファイル内検索 (GET /api/grep) ---------- */
 
 interface GrepResponse {

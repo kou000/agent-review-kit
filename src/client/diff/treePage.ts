@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { copyPathButton, fileTabUrl } from '../dom.js';
 import { attachTreeSideResize, restoreTreeSideWidth } from '../resize.js';
 import { app, diffMeta } from '../state.js';
+import { setupDefinitionJump } from './definition.js';
 import { appendEditorLink } from './editorLink.js';
 import { buildFileTable, renderRepoTree, revealTreeFile } from './repoView.js';
 
@@ -26,6 +27,10 @@ function errorText(err) {
 // Time the matched line stays highlighted after a jump from a search result,
 // matching focusComment's flash.
 const LINE_FLASH_MS = 1500;
+
+function fileLineUrl(filePath, line) {
+  return fileTabUrl(filePath) + (line ? '&line=' + line : '');
+}
 
 // Two-pane page for browsing every tracked repository file (window.__TREE__
 // set): the left pane reuses the sidebar's repo tree, the right pane shows
@@ -216,10 +221,13 @@ export function renderTreePage() {
   // scrolls to and highlights that line once the file is rendered.
   function openInViewer(filePath, line?) {
     markActive(filePath);
+    currentFile = filePath;
     api('GET', '/api/file?path=' + encodeURIComponent(filePath)).then(function (data) {
       const f = data.file;
       const box = document.createElement('section');
       box.className = 'file';
+      // 定義へジャンプがクリック位置のファイルを知るため（definition.ts）。
+      box.dataset.file = f.path;
       const header = document.createElement('div');
       header.className = 'file-header';
       header.innerHTML = '<span class="file-name"></span>';
@@ -247,6 +255,40 @@ export function renderTreePage() {
       showMessage('ファイルを読み込めませんでした（' + filePath + '）: ' + errorText(err));
     });
   }
+
+  // ビューアに出ているファイル（定義へジャンプの戻り先の記録用）。
+  let currentFile = null;
+
+  // 左ツリーをそのファイルまで展開して見える位置に出してから、右ペインに開く。
+  function revealAndOpen(filePath, line?) {
+    const row = revealTreeFile(treeWrap, filePath);
+    openInViewer(filePath, line);
+    if (row && typeof row.scrollIntoView === 'function') {
+      row.scrollIntoView({ block: 'center' });
+    }
+  }
+
+  // 定義へジャンプ: 今の位置（ジャンプ元の行）を履歴に書き戻してから行き先を
+  // 積むので、ブラウザの戻る・進むでジャンプ元と行き先を行き来できる。
+  function jumpInViewer(filePath, line, from) {
+    const fromNum = from && from.closest('tr') && from.closest('tr').querySelector('td.num');
+    if (currentFile) history.replaceState(null, '', fileLineUrl(currentFile, fromNum ? Number(fromNum.textContent) : 0));
+    history.pushState(null, '', fileLineUrl(filePath, line));
+    revealAndOpen(filePath, line);
+  }
+  setupDefinitionJump(jumpInViewer);
+
+  window.addEventListener('popstate', function () {
+    const params = new URLSearchParams(location.search);
+    const file = params.get('file');
+    if (!file) {
+      currentFile = null;
+      markActive(null);
+      showMessage('左のツリーからファイルを選択してください');
+      return;
+    }
+    revealAndOpen(file, Number(params.get('line')) || undefined);
+  });
 
   /* ---------- search (中身: GET /api/grep / ファイル名: 一覧の絞り込み) ---------- */
 
@@ -442,15 +484,13 @@ export function renderTreePage() {
     // ?file=<path> （帯やツリーの ↗ から来た場合）: そのファイルを右ペインに
     // 開き、左ツリーもそこまで展開して選択済みにする。単独ファイルのページを
     // 開くのと違い、隣のファイルにそのまま辿れる状態で着地する。
-    const wanted = new URLSearchParams(location.search).get('file');
+    // &line=<n>（定義へジャンプの履歴から再読み込みした場合）はその行に飛ぶ。
+    const params = new URLSearchParams(location.search);
+    const wanted = params.get('file');
     if (wanted) {
-      const row = revealTreeFile(treeWrap, wanted);
       // 一覧に無いパスでも開こうとする: /api/file 側の 404 メッセージが
       // 「なぜ開けないか」を右ペインに出す（ここで黙って捨てない）。
-      openInViewer(wanted);
-      if (row && typeof row.scrollIntoView === 'function') {
-        row.scrollIntoView({ block: 'center' });
-      }
+      revealAndOpen(wanted, Number(params.get('line')) || undefined);
     }
   }).catch(function (err) {
     treeWrap.textContent = '取得に失敗しました: ' + errorText(err);

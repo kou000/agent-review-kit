@@ -107,6 +107,11 @@ export function runGitGrep(query: string, opts: GrepOptions, cwd: string): GrepO
     const stderr = e.stderr == null ? '' : e.stderr.toString().trim();
     throw new Error(stderr || String(err));
   }
+  return parseGrepRecords(out);
+}
+
+// `git grep -n -z` の出力（`path\0line\0text` の行）を結果の配列にする。
+function parseGrepRecords(out: string): GrepOutcome {
   const results: GrepMatch[] = [];
   let truncated = false;
   for (const record of out.split('\n')) {
@@ -127,6 +132,91 @@ export function runGitGrep(query: string, opts: GrepOptions, cwd: string): GrepO
     });
   }
   return { results, truncated };
+}
+
+/* ---------- 定義へジャンプ（Rust / TypeScript・JavaScript / Python） ---------- */
+
+// 定義を探す識別子として受け付ける形。正規表現にそのまま埋め込むので、
+// 呼び出し側（サーバーの入口）でこの形に限って通す。
+export const DEFINITION_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,99}$/;
+
+const SP = '[[:space:]]';
+// 名前の後ろは識別子でない文字か行末に限り、前方一致を避ける。
+const END = '([^A-Za-z0-9_$]|$)';
+
+// 言語ごとの定義行のパターン（拡張正規表現 ERE。git grep の複数 -e は OR）と
+// 探すファイルの pathspec。
+const DEFINITION_LANGS = {
+  // `pub(crate)` などの可視性と `const` / `async` / `unsafe` / `extern "C"` の
+  // 修飾を前置きに許し、fn・struct・enum・trait・type・mod・union・static・
+  // const の直後に名前が来る行。macro_rules! は別に足す。
+  rust: {
+    patterns(name: string): string[] {
+      const vis = `(pub(\\([^)]*\\))?${SP}+)?`;
+      const quals = `((default|const|async|unsafe|extern(${SP}+"[^"]*")?)${SP}+)*`;
+      const kinds = `(fn|struct|enum|trait|type|mod|union|static(${SP}+mut)?|const)`;
+      return [
+        `^${SP}*${vis}${quals}${kinds}${SP}+${name}${END}`,
+        `^${SP}*macro_rules!${SP}*${name}${END}`,
+      ];
+    },
+    pathspecs: ['*.rs'],
+  },
+  // `export` / `export default` / `declare` を前置きに許す。function（async・
+  // ジェネレーターを含む）・class（abstract を含む）・interface・type・enum
+  // （const enum を含む）・namespace・module と、const / let / var の宣言
+  // （`const f = () => ...` のアロー関数もここで拾う）。クラスやオブジェクトの
+  // メソッドは `name(args) {` が呼び出しと見分けにくいので拾わない。
+  typescript: {
+    patterns(name: string): string[] {
+      const pre = `^${SP}*(export${SP}+(default${SP}+)?)?(declare${SP}+)?`;
+      return [
+        `${pre}(async${SP}+)?function(${SP}*\\*${SP}*|${SP}+)${name}${END}`,
+        `${pre}(abstract${SP}+)?class${SP}+${name}${END}`,
+        `${pre}(const${SP}+)?enum${SP}+${name}${END}`,
+        `${pre}(interface|type|namespace|module|const|let|var)${SP}+${name}${END}`,
+      ];
+    },
+    pathspecs: ['*.ts', '*.tsx', '*.mts', '*.cts', '*.js', '*.jsx', '*.mjs', '*.cjs'],
+  },
+  // def（async def を含む。インデントされたメソッドも拾う）・class と、行頭の
+  // 代入（モジュールの定数など。`X: int = 1` の型注釈付きも含み、`==` は除く）。
+  python: {
+    patterns(name: string): string[] {
+      return [
+        `^${SP}*(async${SP}+)?def${SP}+${name}${END}`,
+        `^${SP}*class${SP}+${name}${END}`,
+        `^${name}${SP}*(:[^=]*)?=([^=]|$)`,
+      ];
+    },
+    pathspecs: ['*.py', '*.pyi'],
+  },
+};
+
+export type DefinitionLang = keyof typeof DEFINITION_LANGS;
+
+export function isDefinitionLang(v: string): v is DefinitionLang {
+  return Object.prototype.hasOwnProperty.call(DEFINITION_LANGS, v);
+}
+
+// 名前から定義行を探す。言語サーバーは使わず `git grep` のパターン一致だけで
+// 探すので、同名の定義はすべて候補として返す。
+// /api/grep と違い未追跡のファイルも探す（--untracked。.gitignore の対象は
+// 除かれる）: 作業中に足したばかりのファイルの定義にも飛べるようにする。
+export function runGitDefinitionGrep(name: string, lang: DefinitionLang, cwd: string): GrepOutcome {
+  const def = DEFINITION_LANGS[lang];
+  const args = ['grep', '-n', '--no-color', '-I', '-z', '-E', '--untracked'];
+  for (const pattern of def.patterns(name)) args.push('-e', pattern);
+  args.push('--', ...def.pathspecs);
+  let out: string;
+  try {
+    out = git(args, cwd);
+  } catch (err) {
+    const e = err as { status?: number };
+    if (e.status === 1) return { results: [], truncated: false };
+    throw err;
+  }
+  return parseGrepRecords(out);
 }
 
 // Synthesize an "added file" diff for every untracked (but not ignored) file, so

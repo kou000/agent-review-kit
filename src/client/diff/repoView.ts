@@ -44,6 +44,8 @@ function buildRepoPinPanel(key, f) {
     '<button class="pin-panel-close" type="button" title="閉じる">✕</button>' +
     '</div>' +
     '<div class="pin-panel-body"></div>';
+  // 定義へジャンプがクリック位置のファイルを知るため（definition.ts）。
+  panel.dataset.file = f.path;
   const nameEl: any = panel.querySelector('.pin-panel-file');
   nameEl.textContent = f.path;
   nameEl.title = f.path;
@@ -81,6 +83,32 @@ export function openRepoFile(filePath) {
     addPin(key, buildRepoPinPanel(key, data.file));
   }).catch(function (err) {
     alert('ファイルを開けませんでした: ' + err);
+  });
+}
+
+// 定義へジャンプの行き先: ファイルをピンパネルで開き（開いていれば使い回す）、
+// 指定の行をパネルの中央に出して一時的に色を付ける。openRepoFile と違い、
+// 開いているパネルを閉じることはしない。
+export function openRepoFileAt(filePath, line) {
+  const key = 'repo:' + filePath;
+  const open = state.pins.find(function (p) { return p.index === key; });
+  const ready = open
+    ? Promise.resolve(open.el)
+    : api('GET', '/api/file?path=' + encodeURIComponent(filePath)).then(function (data) {
+      const panel = buildRepoPinPanel(key, data.file);
+      addPin(key, panel);
+      return panel;
+    });
+  return ready.then(function (panel) {
+    const table = panel.querySelector('table.file-view');
+    const tr = table && table.rows[line - 1];
+    if (!tr) return;
+    // scrollIntoView は外側の要素まで動かしてパネルの見出しを押し上げるので、
+    // スクロールするパネル本体だけを動かす。
+    const body = panel.querySelector('.pin-panel-body');
+    if (body) body.scrollTop = Math.max(0, tr.offsetTop - body.clientHeight / 2);
+    tr.classList.add('grep-line-flash');
+    setTimeout(function () { tr.classList.remove('grep-line-flash'); }, 2500);
   });
 }
 

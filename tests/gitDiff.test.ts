@@ -7,6 +7,7 @@ import { after, before, test } from 'node:test';
 import {
   parseUnifiedDiff,
   resolveBaseInfo,
+  runGitDefinitionGrep,
   runGitDiff,
   runGitLsFiles,
   runGitUncommitted,
@@ -373,5 +374,122 @@ test('resolveBaseInfo はスタックした PR の base（親 PR のブランチ
     assert.deepEqual(resolveBaseInfo(localTip, work), { name: 'upstream/stack', sha: localTip });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('runGitDefinitionGrep は Rust の定義行だけを拾い、呼び出しや前方一致は拾わない', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ark-defgrep-'));
+  try {
+    git(['init', '-q'], repo);
+    fs.mkdirSync(path.join(repo, 'src'));
+    fs.writeFileSync(
+      path.join(repo, 'src', 'lib.rs'),
+      [
+        'pub struct User {',
+        '    id: UserId,',
+        '}',
+        'pub(crate) async fn load_user(id: UserId) -> User {',
+        '    let u = load_user_cached(id);',
+        '    load_user(id)',
+        '}',
+        'fn load_user_cached(id: UserId) -> User { todo!() }',
+        'pub type UserId = i64;',
+        'impl User {',
+        '    pub const fn new() -> Self { todo!() }',
+        '}',
+        'macro_rules! user_macro { () => {} }',
+        'static mut COUNTER: u32 = 0;',
+        '',
+      ].join('\n')
+    );
+    git(['add', 'src/lib.rs'], repo);
+    // 未追跡の .rs も探す。.rs 以外は同じ行があっても拾わない。
+    fs.writeFileSync(path.join(repo, 'src', 'extra.rs'), 'pub enum UserId { A }\n');
+    fs.writeFileSync(path.join(repo, 'notes.txt'), 'pub struct User {}\n');
+
+    const lines = (name: string) =>
+      runGitDefinitionGrep(name, 'rust', repo).results.map((r) => `${r.path}:${r.line}`).sort();
+    assert.deepEqual(lines('User'), ['src/lib.rs:1']);
+    assert.deepEqual(lines('load_user'), ['src/lib.rs:4']);
+    assert.deepEqual(lines('UserId'), ['src/extra.rs:1', 'src/lib.rs:9']);
+    assert.deepEqual(lines('new'), ['src/lib.rs:11']);
+    assert.deepEqual(lines('user_macro'), ['src/lib.rs:13']);
+    assert.deepEqual(lines('COUNTER'), ['src/lib.rs:14']);
+    assert.deepEqual(lines('NotDefined'), []);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('runGitDefinitionGrep は TypeScript / JavaScript の定義行を拾い、呼び出しやメソッドは拾わない', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ark-defgrep-ts-'));
+  try {
+    git(['init', '-q'], repo);
+    fs.writeFileSync(
+      path.join(repo, 'a.ts'),
+      [
+        'export interface Props { id: string }',
+        'export type Id = string;',
+        'export default async function loadUser(id: Id) {',
+        '  return loadUser(id);',
+        '}',
+        'export const formatUser = (p: Props) => p.id;',
+        'export abstract class Repo {',
+        '  find(id: Id) { return formatUser({ id }); }',
+        '}',
+        'declare const enum Kind { A }',
+        'function* gen() {}',
+        'let counter = 0;',
+        '',
+      ].join('\n')
+    );
+    fs.writeFileSync(path.join(repo, 'b.jsx'), 'export function Button() { return null; }\n');
+    // 他の言語のファイルは同じ名前でも探さない。
+    fs.writeFileSync(path.join(repo, 'c.py'), 'def loadUser():\n    pass\n');
+
+    const lines = (name: string) =>
+      runGitDefinitionGrep(name, 'typescript', repo).results.map((r) => `${r.path}:${r.line}`).sort();
+    assert.deepEqual(lines('Props'), ['a.ts:1']);
+    assert.deepEqual(lines('Id'), ['a.ts:2']);
+    assert.deepEqual(lines('loadUser'), ['a.ts:3']);
+    assert.deepEqual(lines('formatUser'), ['a.ts:6']);
+    assert.deepEqual(lines('Repo'), ['a.ts:7']);
+    assert.deepEqual(lines('find'), []);
+    assert.deepEqual(lines('Kind'), ['a.ts:10']);
+    assert.deepEqual(lines('gen'), ['a.ts:11']);
+    assert.deepEqual(lines('counter'), ['a.ts:12']);
+    assert.deepEqual(lines('Button'), ['b.jsx:1']);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('runGitDefinitionGrep は Python の def・class・行頭の代入を拾い、比較や呼び出しは拾わない', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ark-defgrep-py-'));
+  try {
+    git(['init', '-q'], repo);
+    fs.writeFileSync(
+      path.join(repo, 'app.py'),
+      [
+        'MAX_RETRY = 3',
+        'TIMEOUT: int = 10',
+        'class User(Base):',
+        '    async def load(self):',
+        '        return helper(MAX_RETRY)',
+        'def helper(n):',
+        '    if MAX_RETRY == n:',
+        '        return TIMEOUT',
+        '',
+      ].join('\n')
+    );
+    const lines = (name: string) =>
+      runGitDefinitionGrep(name, 'python', repo).results.map((r) => `${r.path}:${r.line}`).sort();
+    assert.deepEqual(lines('MAX_RETRY'), ['app.py:1']);
+    assert.deepEqual(lines('TIMEOUT'), ['app.py:2']);
+    assert.deepEqual(lines('User'), ['app.py:3']);
+    assert.deepEqual(lines('load'), ['app.py:4']);
+    assert.deepEqual(lines('helper'), ['app.py:6']);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
   }
 });

@@ -1945,3 +1945,44 @@ table.diff.file-view td.num:hover { color: var(--muted); font-weight: 400; }
 /* Line jumped to from a search result — same tone as .comment-flash, but as a
    row background since an outline on a table row renders unevenly. */
 tr.grep-line-flash td { background: rgba(240, 192, 0, 0.28); }
+
+/* 定義へジャンプ（definition.ts）: 同名の定義が複数あるときの候補一覧 */
+.definition-popup {
+  position: fixed;
+  z-index: 50;
+  max-width: min(640px, 90vw);
+  max-height: 50vh;
+  overflow: auto;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+}
+.definition-popup-title {
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.definition-popup-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.definition-popup-item:hover { background: var(--header-bg); }
+.definition-popup-loc { font-size: 12px; color: var(--accent); }
+.definition-popup-text {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

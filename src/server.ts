@@ -3,13 +3,16 @@ import * as http from 'http';
 import * as path from 'path';
 import { generate } from './commands/generate';
 import {
+  DEFINITION_NAME,
   embedNewSideFromTree,
   getCommitMeta,
+  isDefinitionLang,
   isGitRepo,
   MAX_GREP_QUERY_CHARS,
   parseUnifiedDiff,
   runGitCommitDiff,
   runGitCommitLog,
+  runGitDefinitionGrep,
   runGitGrep,
   runGitLsFiles,
   runGitUncommitted,
@@ -1000,6 +1003,29 @@ async function handle(
       }
       json(res, 400, { error: `検索できませんでした: ${e instanceof Error ? e.message : String(e)}` });
     }
+    return;
+  }
+
+  // 定義へジャンプ: 識別子名から定義行の候補を返す（runGitDefinitionGrep）。
+  // 名前は正規表現に埋め込むので識別子の形に限る。lang は rust / typescript /
+  // python（TypeScript は JavaScript も含む）。
+  if (method === 'GET' && p === '/api/definition') {
+    const name = url.searchParams.get('name') ?? '';
+    const lang = url.searchParams.get('lang') ?? '';
+    if (!DEFINITION_NAME.test(name)) {
+      json(res, 400, { error: 'name は識別子（英数字と _、先頭は数字以外、100 文字以内）で指定してください' });
+      return;
+    }
+    if (!isDefinitionLang(lang)) {
+      json(res, 400, { error: 'lang は rust / typescript / python のどれかで指定してください' });
+      return;
+    }
+    const projectDir = path.dirname(paths.dir);
+    if (!isGitRepo(projectDir)) {
+      json(res, 200, { results: [], truncated: false });
+      return;
+    }
+    json(res, 200, runGitDefinitionGrep(name, lang, projectDir));
     return;
   }
 

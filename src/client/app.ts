@@ -14,6 +14,7 @@ import { jumpToLocation, setupLineJumpLinks } from './diff/lineJump.js';
 import { rebuildDiffPins } from './diff/pins.js';
 import { refreshDiffSummary } from './diff/sidebar.js';
 import { alignIgnoreWhitespaceFiles } from './diff/whitespace.js';
+import { setupDefinitionJump } from './diff/definition.js';
 import {
   diffRefresh,
   renderCommitPage,
@@ -76,7 +77,7 @@ function ensureToastStack() {
   return state.toastStack;
 }
 
-function showToast(title, bodyText, onClick) {
+export function showToast(title, bodyText, onClick?) {
   const stack = ensureToastStack();
   const t = document.createElement('div');
   t.className = 'toast';
@@ -765,6 +766,7 @@ function main() {
   restoreCommentsHidden();
   restoreIgnoreWhitespace();
   setupLineJumpLinks();
+  setupDefinitionJump();
   // `/?file=...&line=...` で開かれたら、確認済みの折りたたみが反映された後に飛ぶ
   Promise.resolve(renderDiff()).then(function () { jumpToLocation(location.search); });
   refresh();
