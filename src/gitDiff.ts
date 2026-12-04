@@ -219,6 +219,37 @@ export function runGitDefinitionGrep(name: string, lang: DefinitionLang, cwd: st
   return parseGrepRecords(out);
 }
 
+/* ---------- 文字列に書かれたファイルパスへジャンプ ---------- */
+
+// 受け付けるパスの長さ上限（リクエストの検証は呼び出し側）。
+export const MAX_FILE_PATH_CHARS = 1000;
+
+// 文字列に書かれたパスを探す形に揃える。先頭の `./` は取り除き、リポジトリの
+// 外を指しうる形（空・長すぎる・絶対パス・`..` を含む・NUL やバックスラッシュを
+// 含む）は null。呼び出し側（サーバーの入口）で null のものを弾く。
+export function normalizeFilePathQuery(raw: string): string | null {
+  const rel = raw.replace(/^(\.\/)+/, '');
+  if (!rel || rel.length > MAX_FILE_PATH_CHARS) return null;
+  if (rel.startsWith('/') || rel.includes('\0') || rel.includes('\\')) return null;
+  if (rel.split('/').includes('..')) return null;
+  return rel;
+}
+
+// パスからファイルを探す。リポジトリ直下からの相対パスで完全に一致するファイルが
+// あればそれだけを返し、無ければ末尾がパス区切りの境界で一致するファイルを返す
+// （`foo/bar.sql` は `x/foo/bar.sql` に一致し、`xfoo/bar.sql` には一致しない）。
+// 探す範囲は runGitLsFiles（追跡中と未追跡。.gitignore の対象は除く）で、定義へ
+// ジャンプの git grep --untracked と同じ。応答は定義へジャンプと同じ形にして
+// クライアントの候補一覧・開く処理をそのまま使うため、line は 1、text は空。
+export function findRepoFilesByPath(rel: string, cwd: string): GrepOutcome {
+  const files = runGitLsFiles(cwd);
+  const hits = files.includes(rel) ? [rel] : files.filter((f) => f.endsWith('/' + rel));
+  return {
+    results: hits.slice(0, MAX_GREP_RESULTS).map((f) => ({ path: f, line: 1, text: '' })),
+    truncated: hits.length > MAX_GREP_RESULTS,
+  };
+}
+
 // Synthesize an "added file" diff for every untracked (but not ignored) file, so
 // brand-new files/directories that haven't been `git add`-ed yet still show up in
 // the review. Ignored files are excluded via --exclude-standard (honors

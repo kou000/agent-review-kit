@@ -5,6 +5,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
 import {
+  findRepoFilesByPath,
+  normalizeFilePathQuery,
   parseUnifiedDiff,
   resolveBaseInfo,
   runGitDefinitionGrep,
@@ -491,5 +493,58 @@ test('runGitDefinitionGrep は Python の def・class・行頭の代入を拾い
     assert.deepEqual(lines('helper'), ['app.py:6']);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('findRepoFilesByPath は完全一致を優先し、無ければパス区切りの境界で末尾が一致するファイルを返す', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ark-filepath-'));
+  try {
+    git(['init', '-q'], repo);
+    const write = (rel: string) => {
+      fs.mkdirSync(path.join(repo, path.dirname(rel)), { recursive: true });
+      fs.writeFileSync(path.join(repo, rel), 'select 1;\n');
+    };
+    write('apps/core/reports/sqls/report.sql');
+    write('apps/other/sqls/report.sql');
+    write('apps/xsqls/report.sql');
+    write('sqls/report.sql');
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'secret/\n');
+    git(['add', '.'], repo);
+    // 未追跡のファイルも探す。.gitignore の対象は探さない。
+    write('apps/new/sqls/untracked.sql');
+    write('secret/sqls/untracked.sql');
+
+    const paths = (rel: string) => findRepoFilesByPath(rel, repo).results.map((r) => r.path).sort();
+    // リポジトリ直下からの完全一致があればそれだけ。
+    assert.deepEqual(paths('sqls/report.sql'), ['sqls/report.sql']);
+    // 末尾一致。`xsqls/report.sql` は境界でないので拾わない。
+    assert.deepEqual(paths('core/reports/sqls/report.sql'), ['apps/core/reports/sqls/report.sql']);
+    assert.deepEqual(paths('report.sql'), [
+      'apps/core/reports/sqls/report.sql',
+      'apps/other/sqls/report.sql',
+      'apps/xsqls/report.sql',
+      'sqls/report.sql',
+    ]);
+    assert.deepEqual(paths('other/sqls/report.sql'), ['apps/other/sqls/report.sql']);
+    assert.deepEqual(paths('ps/other/sqls/report.sql'), []);
+    assert.deepEqual(paths('sqls/untracked.sql'), ['apps/new/sqls/untracked.sql']);
+    assert.deepEqual(paths('secret/sqls/untracked.sql'), []);
+    assert.deepEqual(paths('sqls/missing.sql'), []);
+
+    // 応答は定義へジャンプと同じ形（line は 1、text は空）。
+    assert.deepEqual(findRepoFilesByPath('core/reports/sqls/report.sql', repo), {
+      results: [{ path: 'apps/core/reports/sqls/report.sql', line: 1, text: '' }],
+      truncated: false,
+    });
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('normalizeFilePathQuery は先頭の ./ を取り除き、リポジトリの外を指しうるパスを null にする', () => {
+  assert.equal(normalizeFilePathQuery('core/sqls/a.sql'), 'core/sqls/a.sql');
+  assert.equal(normalizeFilePathQuery('./core/sqls/a.sql'), 'core/sqls/a.sql');
+  for (const bad of ['', './', '/etc/passwd', '../a/b.sql', 'a/../../b.sql', 'a/..', 'a/b\0.sql', 'a\\b.sql', 'a/' + 'x'.repeat(1000)]) {
+    assert.equal(normalizeFilePathQuery(bad), null, JSON.stringify(bad));
   }
 });

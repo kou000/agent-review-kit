@@ -1171,6 +1171,34 @@ test('GET /api/definition は Rust の定義行を返す', async () => {
   }
 });
 
+/* ---------- 文字列のファイルパスへジャンプ (GET /api/file-path) ---------- */
+
+test('GET /api/file-path はリポジトリの外を指しうる path を 400 で拒否する', async () => {
+  for (const bad of ['', '/etc/passwd', '../outside/x.sql', 'a/../../x.sql', 'a/b\0.sql', 'a\\b.sql', 'x'.repeat(1001)]) {
+    const res = await fetch(`${baseUrl}/api/file-path?path=${encodeURIComponent(bad)}`);
+    assert.equal(res.status, 400, JSON.stringify(bad));
+  }
+});
+
+test('GET /api/file-path は完全一致か末尾一致のファイルを定義へジャンプと同じ形で返す', async () => {
+  const dir = path.join(tmp, 'fp_apps', 'core', 'sqls');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'report.sql'), 'select 1;\n');
+  try {
+    const get = async (q: string) => {
+      const res = await fetch(`${baseUrl}/api/file-path?path=${encodeURIComponent(q)}`);
+      assert.equal(res.status, 200, q);
+      return res.json();
+    };
+    const hit = { results: [{ path: 'fp_apps/core/sqls/report.sql', line: 1, text: '' }], truncated: false };
+    assert.deepEqual(await get('core/sqls/report.sql'), hit);
+    assert.deepEqual(await get('./fp_apps/core/sqls/report.sql'), hit);
+    assert.deepEqual(await get('ore/sqls/report.sql'), { results: [], truncated: false });
+  } finally {
+    fs.rmSync(path.join(tmp, 'fp_apps'), { recursive: true, force: true });
+  }
+});
+
 /* ---------- ファイル内検索 (GET /api/grep) ---------- */
 
 interface GrepResponse {

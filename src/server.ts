@@ -5,10 +5,13 @@ import { generate } from './commands/generate';
 import {
   DEFINITION_NAME,
   embedNewSideFromTree,
+  findRepoFilesByPath,
   getCommitMeta,
   isDefinitionLang,
   isGitRepo,
+  MAX_FILE_PATH_CHARS,
   MAX_GREP_QUERY_CHARS,
+  normalizeFilePathQuery,
   parseUnifiedDiff,
   runGitCommitDiff,
   runGitCommitLog,
@@ -1026,6 +1029,26 @@ async function handle(
       return;
     }
     json(res, 200, runGitDefinitionGrep(name, lang, projectDir));
+    return;
+  }
+
+  // 文字列に書かれたファイルパスへジャンプ: パスに一致するファイルの候補を
+  // 定義へジャンプと同じ形で返す（findRepoFilesByPath）。リポジトリの外を
+  // 指しうるパスはここで弾く。
+  if (method === 'GET' && p === '/api/file-path') {
+    const rel = normalizeFilePathQuery(url.searchParams.get('path') ?? '');
+    if (rel === null) {
+      json(res, 400, {
+        error: `path はリポジトリ内の相対パス（絶対パス・.. ・NUL・バックスラッシュを含まない、${MAX_FILE_PATH_CHARS} 文字以内）で指定してください`,
+      });
+      return;
+    }
+    const projectDir = path.dirname(paths.dir);
+    if (!isGitRepo(projectDir)) {
+      json(res, 200, { results: [], truncated: false });
+      return;
+    }
+    json(res, 200, findRepoFilesByPath(rel, projectDir));
     return;
   }
 
