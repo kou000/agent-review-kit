@@ -74,14 +74,30 @@ export function treeOrder(files) {
   return order;
 }
 
-function renderTreeNode(node, container, depth) {
+// `scope` separates the 未確認 tree from the 確認済み tree (and the read-only
+// pages), so folding a directory in one does not fold the same path in the
+// other. Directories start expanded; a click folds/unfolds its children.
+function renderTreeNode(node, container, depth, scope, prefix) {
   Object.keys(node.dirs).sort().forEach(function (name) {
+    const key = scope + ':' + prefix + name + '/';
     const dEl = document.createElement('div');
-    dEl.className = 'tree-dir';
+    dEl.className = 'tree-dir tree-dir-toggle';
     dEl.style.paddingLeft = (4 + depth * 12) + 'px';
-    dEl.textContent = name + '/';
+    dEl.title = 'クリックで開閉';
     container.appendChild(dEl);
-    renderTreeNode(node.dirs[name], container, depth + 1);
+    const children = document.createElement('div');
+    container.appendChild(children);
+    function sync() {
+      const collapsed = !!state.treeDirCollapsed[key];
+      dEl.textContent = (collapsed ? '▸ ' : '▾ ') + name + '/';
+      children.hidden = collapsed;
+    }
+    dEl.addEventListener('click', function () {
+      state.treeDirCollapsed[key] = !state.treeDirCollapsed[key];
+      sync();
+    });
+    sync();
+    renderTreeNode(node.dirs[name], children, depth + 1, scope, prefix + name + '/');
   });
   node.files.slice().sort(byName).forEach(function (f) {
     const fEl = document.createElement('div');
@@ -225,7 +241,7 @@ export function buildReadOnlySidebar() {
 
   const treeWrap = document.createElement('div');
   treeWrap.className = 'tree';
-  renderTreeNode(buildTree(DIFF.files), treeWrap, 0);
+  renderTreeNode(buildTree(DIFF.files), treeWrap, 0, 'readonly', '');
   sidebar.appendChild(treeWrap);
   // No comments here: hide the (empty) per-file count badges the tree
   // renderer always creates.
@@ -551,7 +567,7 @@ export function renderSidebarTree() {
   }
 
   treeWrap.innerHTML = '';
-  renderTreeNode(buildTreeFrom(unviewedEntries), treeWrap, 0);
+  renderTreeNode(buildTreeFrom(unviewedEntries), treeWrap, 0, 'unviewed', '');
 
   viewedWrap.innerHTML = '';
   if (viewedEntries.length) {
@@ -577,7 +593,7 @@ export function renderSidebarTree() {
 
     const list = document.createElement('div');
     list.className = 'viewed-list';
-    renderTreeNode(buildTreeFrom(viewedEntries), list, 0);
+    renderTreeNode(buildTreeFrom(viewedEntries), list, 0, 'viewed', '');
     viewedWrap.appendChild(list);
   }
 

@@ -1232,6 +1232,8 @@ button.primary:disabled { opacity: 0.5; cursor: default; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.tree-dir-toggle { cursor: pointer; user-select: none; }
+.tree-dir-toggle:hover { color: var(--accent); }
 .tree-file {
   display: flex;
   align-items: center;

@@ -44,6 +44,10 @@ export const state: any = {
   // same idea as the 確認済み file section. In-memory only: the list re-renders
   // on every refresh, and defaulting back to collapsed is the useful default.
   resolvedListOpen: false,
+  // Directories folded in the sidebar file tree ({ [scope + ':' + dirPath]:
+  // true }; see renderTreeNode). In-memory only, like resolvedListOpen: the
+  // tree re-renders on every viewed toggle and must keep the folds.
+  treeDirCollapsed: {},
   // Persisted thread-collapse toggles; loaded from localStorage in threads.ts.
   threadCollapse: {},
   // Long threads whose folded replies the reader revealed, as the id of the
