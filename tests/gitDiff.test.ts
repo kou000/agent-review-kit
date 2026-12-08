@@ -12,6 +12,7 @@ import {
   runGitDefinitionGrep,
   runGitDiff,
   runGitLsFiles,
+  runGitReferenceGrep,
   runGitUncommitted,
   runGitUnpushed,
   UncommittedFile,
@@ -491,6 +492,43 @@ test('runGitDefinitionGrep は Python の def・class・行頭の代入を拾い
     assert.deepEqual(lines('User'), ['app.py:3']);
     assert.deepEqual(lines('load'), ['app.py:4']);
     assert.deepEqual(lines('helper'), ['app.py:6']);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('runGitReferenceGrep は同じ言語のファイルから名前の単語一致の行を拾い、定義の行は除く', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ark-refgrep-'));
+  try {
+    git(['init', '-q'], repo);
+    fs.mkdirSync(path.join(repo, 'src'));
+    fs.writeFileSync(
+      path.join(repo, 'src', 'lib.rs'),
+      [
+        'pub struct User {',
+        '    id: UserId,',
+        '}',
+        'impl User {',
+        '    pub fn load() -> User { todo!() }',
+        '}',
+        'fn my_User() -> Users { todo!() }',
+        '',
+      ].join('\n')
+    );
+    git(['add', 'src/lib.rs'], repo);
+    // 未追跡の .rs も探す。.rs 以外は同じ名前があっても拾わない。
+    fs.writeFileSync(path.join(repo, 'src', 'extra.rs'), 'use crate::User;\n');
+    fs.writeFileSync(path.join(repo, 'notes.txt'), 'User\n');
+
+    const lines = (name: string) =>
+      runGitReferenceGrep(name, 'rust', repo).results.map((r) => `${r.path}:${r.line}`).sort();
+    // 1 行目（定義）と、UserId・my_User・Users のような単語の一部の一致は拾わない。
+    assert.deepEqual(lines('User'), ['src/extra.rs:1', 'src/lib.rs:4', 'src/lib.rs:5']);
+    assert.deepEqual(lines('UserId'), ['src/lib.rs:2']);
+    assert.deepEqual(lines('NotUsed'), []);
+    assert.deepEqual(runGitReferenceGrep('UserId', 'rust', repo).results, [
+      { path: 'src/lib.rs', line: 2, text: '    id: UserId,' },
+    ]);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }

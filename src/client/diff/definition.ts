@@ -245,6 +245,41 @@ function tryPathJump(td, filePath, x, y) {
   return true;
 }
 
+/* ---------- 参照をたどる ---------- */
+
+// 識別子を Shift+Ctrl+クリック（Mac は Shift+Cmd+クリック）するか、識別子に
+// カーソルを置く・選択して Shift+F12 を押すと、その名前が使われている行を GET
+// /api/references で探し、定義へジャンプと同じ候補一覧に「ファイル:行」と行の
+// 本文を並べる。選ぶとピンパネルでその行を開く。定義へジャンプと同じく名前の
+// 単語一致だけなので、同名の別の識別子も混ざる。並びはサーバーが決めた順
+// （クリックしたファイルの行 → 名前の出どころを import / use しているファイルの
+// 行 → その他）のままにする。文字列のファイルパスは見ない。
+
+function findReferences(name, qual, lang, fromPath, td, x, y) {
+  api('GET', '/api/references?name=' + encodeURIComponent(name) + '&lang=' + lang +
+    '&from=' + encodeURIComponent(fromPath) + '&qual=' + encodeURIComponent(qual)).then(function (data) {
+    const results = data.results || [];
+    if (!results.length) {
+      showToast('参照が見つかりません', name + ' を使っている行は見つかりませんでした');
+      return;
+    }
+    // 1 件でも開かずに一覧を出す（参照の一覧であることが分かるように）。
+    showCandidates(name + ' の参照' + (data.truncated ? '（多いので途中まで）' : ''), results, td, x, y);
+  }).catch(function (err) {
+    showToast('参照を探せませんでした', String(err));
+  });
+}
+
+// 識別子とファイルが揃っていて、そのファイルが対応言語なら参照を探す（tryJump と同じ条件）。
+function tryReferences(td, ident, x, y) {
+  if (!td || !ident) return false;
+  const fromPath = filePathOf(td);
+  const lang = fromPath && langOf(fromPath);
+  if (!lang) return false;
+  findReferences(ident.name, ident.qual, lang, fromPath, td, x, y);
+  return true;
+}
+
 export function setupDefinitionJump(open?: (path: string, line: number, from: any) => unknown) {
   if (open) openAt = open;
   document.addEventListener('click', function (e: any) {
@@ -254,6 +289,11 @@ export function setupDefinitionJump(open?: (path: string, line: number, from: an
     if (!td) return;
     const caret = caretFromPoint(e.clientX, e.clientY);
     if (!caret || !td.contains(caret.node)) return;
+    // Shift を足すと参照をたどる（識別子だけ。文字列のファイルパスは見ない）。
+    if (e.shiftKey) {
+      if (tryReferences(td, identifierAt(td, caret.node, caret.offset), e.clientX, e.clientY)) e.preventDefault();
+      return;
+    }
     // 文字列のファイルパスを先に見て、パスでなければ識別子として扱う。
     if (tryPathJump(td, stringPathAt(td, caret.node, caret.offset), e.clientX, e.clientY) ||
         tryJump(td, identifierAt(td, caret.node, caret.offset), e.clientX, e.clientY)) {
@@ -272,6 +312,18 @@ export function setupDefinitionJump(open?: (path: string, line: number, from: an
     const td = codeCellOf(sel.anchorNode);
     if (!td) return;
     const rect = sel.getRangeAt(0).getBoundingClientRect();
+    // Shift+F12 は参照をたどる。識別子の取り方は F12 と同じで、選択中なら選択
+    // した文字列と一致するときだけ。文字列のファイルパスは見ない。
+    if (e.shiftKey) {
+      const refIdent = sel.isCollapsed
+        ? identifierAt(td, sel.anchorNode, sel.anchorOffset)
+        : identifierAt(td, sel.focusNode, sel.focusOffset) || identifierAt(td, sel.anchorNode, sel.anchorOffset);
+      if (refIdent && (sel.isCollapsed || refIdent.name === sel.toString().trim()) &&
+          tryReferences(td, refIdent, rect.left, rect.bottom)) {
+        e.preventDefault();
+      }
+      return;
+    }
     // カーソルだけなら、その位置の文字列のファイルパスか識別子。選択中なら、
     // その文字列がファイルパスの形か識別子のときだけ。
     if (sel.isCollapsed) {

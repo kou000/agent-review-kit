@@ -5,9 +5,11 @@ import { generate } from './commands/generate';
 import { definitionHint, moduleHintScore } from './definitionHints';
 import {
   DEFINITION_NAME,
+  type DefinitionLang,
   embedNewSideFromTree,
   findRepoFilesByPath,
   getCommitMeta,
+  type GrepMatch,
   isDefinitionLang,
   isGitRepo,
   MAX_FILE_PATH_CHARS,
@@ -19,6 +21,7 @@ import {
   runGitDefinitionGrep,
   runGitGrep,
   runGitLsFiles,
+  runGitReferenceGrep,
   runGitUncommitted,
   runGitUnpushed,
 } from './gitDiff';
@@ -548,10 +551,12 @@ const MAX_FILE_VIEW_BYTES = 1024 * 1024;
 // 定義へジャンプの当たり付けに使う、呼び出し元ファイルの本文。readRepoFile と
 // 同じ条件（runGitLsFiles に載っている・通常ファイル・サイズ上限・バイナリでない）
 // を満たすときだけ返す。ハイライトはしない。
-function readRepoText(projectDir: string, relPath: string): string | null {
+// listed は runGitLsFiles の結果。多くのファイルを読むとき（参照をたどるの
+// 並べ替え）に、ファイルごとに git を呼ばないよう呼び出し側で 1 回だけ取って渡す。
+function readRepoText(projectDir: string, relPath: string, listed?: string[]): string | null {
   if (!relPath) return null;
   try {
-    if (!runGitLsFiles(projectDir).includes(relPath)) return null;
+    if (!(listed ?? runGitLsFiles(projectDir)).includes(relPath)) return null;
   } catch {
     return null;
   }
@@ -564,6 +569,61 @@ function readRepoText(projectDir: string, relPath: string): string | null {
   } catch {
     return null;
   }
+}
+
+// 参照をたどるの並べ方。クリックしたファイル（from）の行を先頭に、次に名前の
+// 出どころ（定義のファイル）を import / use しているファイルの行を上に出す。
+// 定義へジャンプの当たり付け（definitionHint）を逆向きに使う: 参照のある各
+// ファイルの import / use 文からその名前の取り込み元を割り出し、定義のファイルの
+// パスとの一致の度合い（moduleHintScore）が大きい順に並べる。
+// 定義のファイルは、from の手がかりで最も近い定義 → from の中の定義 → 同名の
+// 定義が 1 つだけならそれ → 定義が見つからなければ from の手がかりのモジュール
+// そのもの、の順に決める。どれでも決まらなければ from の行を先頭にするだけ。
+// 同じ順位の中は git grep の順（パス・行）のまま。
+function rankReferences(
+  projectDir: string,
+  lang: DefinitionLang,
+  name: string,
+  from: string,
+  qual: string[],
+  results: GrepMatch[]
+): GrepMatch[] {
+  if (!from) return results;
+  let listed: string[];
+  try {
+    listed = runGitLsFiles(projectDir);
+  } catch {
+    listed = [];
+  }
+  const source = readRepoText(projectDir, from, listed);
+  const fromHint = source === null ? null : definitionHint(lang, from, source, name, qual);
+  const defs = runGitDefinitionGrep(name, lang, projectDir).results.map((r) => r.path);
+  let targets: string[] = [];
+  if (fromHint) {
+    const scores = defs.map((d) => moduleHintScore(fromHint, d));
+    const top = Math.max(0, ...scores);
+    if (top > 0) targets = defs.filter((_, i) => scores[i] === top);
+  }
+  if (!targets.length) {
+    if (defs.includes(from)) targets = [from];
+    else if (new Set(defs).size === 1) targets = [defs[0]];
+    else if (!defs.length && fromHint) targets = [fromHint.join('/')];
+  }
+  const scores = new Map<string, number>();
+  const scoreOf = (p: string): number => {
+    if (p === from) return Number.MAX_SAFE_INTEGER;
+    if (!targets.length) return 0;
+    let score = scores.get(p);
+    if (score === undefined) {
+      const text = readRepoText(projectDir, p, listed);
+      const hint = text === null ? null : definitionHint(lang, p, text, name, []);
+      score = hint ? Math.max(0, ...targets.map((t) => moduleHintScore(hint, t))) : 0;
+      scores.set(p, score);
+    }
+    return score;
+  };
+  // sort は安定なので、同じ点数の中は元の順（git grep のパス・行の順）が保たれる。
+  return results.slice().sort((a, b) => scoreOf(b.path) - scoreOf(a.path));
 }
 
 async function readRepoFile(projectDir: string, relPath: string): Promise<RepoFilePage | null> {
@@ -1187,6 +1247,33 @@ async function handle(
       ...outcome,
       results: outcome.results.map((r) => ({ ...r, score: hint ? moduleHintScore(hint, r.path) : 0 })),
     });
+    return;
+  }
+
+  // 参照をたどる: 識別子名が使われている行を返す（runGitReferenceGrep。定義の
+  // 行は除く）。name と lang の検証は /api/definition と同じ。from（クリック
+  // したファイル）と qual（クリック位置の直前の修飾）から rankReferences で
+  // 並べ替えた順に返すので、画面側では並べ替えない。
+  if (method === 'GET' && p === '/api/references') {
+    const name = url.searchParams.get('name') ?? '';
+    const lang = url.searchParams.get('lang') ?? '';
+    if (!DEFINITION_NAME.test(name)) {
+      json(res, 400, { error: 'name は識別子（英数字と _、先頭は数字以外、100 文字以内）で指定してください' });
+      return;
+    }
+    if (!isDefinitionLang(lang)) {
+      json(res, 400, { error: 'lang は rust / typescript / python のどれかで指定してください' });
+      return;
+    }
+    const projectDir = path.dirname(paths.dir);
+    if (!isGitRepo(projectDir)) {
+      json(res, 200, { results: [], truncated: false });
+      return;
+    }
+    const outcome = runGitReferenceGrep(name, lang, projectDir);
+    const from = url.searchParams.get('from') ?? '';
+    const qual = (url.searchParams.get('qual') ?? '').split(/::|\./).filter((q) => DEFINITION_NAME.test(q));
+    json(res, 200, { ...outcome, results: rankReferences(projectDir, lang, name, from, qual, outcome.results) });
     return;
   }
 

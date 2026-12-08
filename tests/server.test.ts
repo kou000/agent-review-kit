@@ -1354,6 +1354,134 @@ test('GET /api/definition は from の use 文に一致する候補に高い sco
   }
 });
 
+/* ---------- 参照をたどる (GET /api/references) ---------- */
+
+interface ReferencesResponse {
+  results: { path: string; line: number; text: string }[];
+  truncated: boolean;
+}
+
+test('GET /api/references は /api/definition と同じく識別子でない name と未対応の lang を 400 で拒否する', async () => {
+  for (const bad of ['', '1abc', 'a.b', 'a|b', '-e', 'x'.repeat(101)]) {
+    const res = await fetch(`${baseUrl}/api/references?name=${encodeURIComponent(bad)}&lang=rust`);
+    assert.equal(res.status, 400, bad);
+  }
+  for (const lang of ['', 'go', 'toString']) {
+    const res = await fetch(`${baseUrl}/api/references?name=Widget&lang=${lang}`);
+    assert.equal(res.status, 400, lang);
+  }
+});
+
+test('GET /api/references は名前を使っている行を返し、定義の行は除く', async () => {
+  fs.writeFileSync(
+    path.join(tmp, 'ref_sample.ts'),
+    [
+      'export function zorblax() {}',
+      'zorblax();',
+      'const many = zorblaxes;',
+      '// zorblax を呼ぶ',
+      '',
+    ].join('\n')
+  );
+  // 他の言語のファイルは同じ名前があっても探さない。
+  fs.writeFileSync(path.join(tmp, 'ref_sample.py'), 'zorblax()\n');
+  try {
+    const res = await fetch(`${baseUrl}/api/references?name=zorblax&lang=typescript`);
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()) as ReferencesResponse, {
+      results: [
+        { path: 'ref_sample.ts', line: 2, text: 'zorblax();' },
+        { path: 'ref_sample.ts', line: 4, text: '// zorblax を呼ぶ' },
+      ],
+      truncated: false,
+    });
+
+    // リポジトリの外を指す from は読まずに無視する（並べ替えの手がかりなし）。
+    const outside = await fetch(
+      `${baseUrl}/api/references?name=zorblax&lang=typescript&from=${encodeURIComponent('../outside.ts')}`
+    );
+    assert.equal(outside.status, 200);
+    assert.equal(((await outside.json()) as ReferencesResponse).results.length, 2);
+  } finally {
+    fs.rmSync(path.join(tmp, 'ref_sample.ts'));
+    fs.rmSync(path.join(tmp, 'ref_sample.py'));
+  }
+});
+
+test('GET /api/references は上限を超えたら打ち切って truncated を返す（定義の行は数えない）', async () => {
+  const file = path.join(tmp, 'ref_many.rs');
+  const calls = (n: number) => Array.from({ length: n }, () => '    quuxed();');
+  try {
+    // 定義 1 行 + 参照 500 行: 定義の行を除けばちょうど上限なので打ち切らない。
+    fs.writeFileSync(file, ['pub fn quuxed() {}', ...calls(500), ''].join('\n'));
+    let data = (await (await fetch(`${baseUrl}/api/references?name=quuxed&lang=rust`)).json()) as ReferencesResponse;
+    assert.equal(data.results.length, 500);
+    assert.equal(data.truncated, false);
+    assert.equal(data.results[0].line, 2);
+
+    // 参照が 501 行なら 500 行で打ち切る。
+    fs.writeFileSync(file, ['pub fn quuxed() {}', ...calls(501), ''].join('\n'));
+    data = (await (await fetch(`${baseUrl}/api/references?name=quuxed&lang=rust`)).json()) as ReferencesResponse;
+    assert.equal(data.results.length, 500);
+    assert.equal(data.truncated, true);
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
+});
+
+test('GET /api/references はクリックしたファイルの行 → 出どころを use しているファイルの行の順に並べる', async () => {
+  const files = {
+    // 同名の定義が 2 つ。main.rs は beta-ctx のほうを use している。
+    'refrank/alpha-ctx/src/model.rs': 'pub struct Gizmo;\nimpl Gizmo {}\n',
+    'refrank/beta-ctx/src/model.rs': 'pub struct Gizmo;\n',
+    'refrank/app/src/main.rs': 'use beta_ctx::model::Gizmo;\nfn main() { let _g: Gizmo; }\n',
+    // use の無いファイル（パスの順では先頭）。
+    'refrank/a0/src/plain.rs': 'fn g() { let _ = "Gizmo"; }\n',
+    // alpha-ctx を use しているファイル（beta-ctx とは ctx / src / model の 3 単語が一致）。
+    'refrank/mid/src/alpha_user.rs': 'use alpha_ctx::model::Gizmo;\nfn h(_: Gizmo) {}\n',
+    // beta-ctx を use しているファイル（4 単語が一致。パスの順では最後）。
+    'refrank/zed/src/user.rs': 'use beta_ctx::model::Gizmo;\nfn f(_: Gizmo) {}\n',
+  };
+  for (const [rel, body] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(tmp, rel)), { recursive: true });
+    fs.writeFileSync(path.join(tmp, rel), body);
+  }
+  try {
+    const order = async (from: string) => {
+      const res = await fetch(
+        `${baseUrl}/api/references?name=Gizmo&lang=rust&from=${encodeURIComponent(from)}`
+      );
+      assert.equal(res.status, 200);
+      return ((await res.json()) as ReferencesResponse).results.map((r) => `${r.path}:${r.line}`);
+    };
+    assert.deepEqual(await order('refrank/app/src/main.rs'), [
+      'refrank/app/src/main.rs:1',
+      'refrank/app/src/main.rs:2',
+      'refrank/zed/src/user.rs:1',
+      'refrank/zed/src/user.rs:2',
+      'refrank/mid/src/alpha_user.rs:1',
+      'refrank/mid/src/alpha_user.rs:2',
+      'refrank/a0/src/plain.rs:1',
+      'refrank/alpha-ctx/src/model.rs:2',
+    ]);
+
+    // from が無ければ git grep の順（パス・行）のまま。
+    const plain = (await (await fetch(`${baseUrl}/api/references?name=Gizmo&lang=rust`)).json()) as ReferencesResponse;
+    assert.deepEqual(plain.results.map((r) => `${r.path}:${r.line}`), [
+      'refrank/a0/src/plain.rs:1',
+      'refrank/alpha-ctx/src/model.rs:2',
+      'refrank/app/src/main.rs:1',
+      'refrank/app/src/main.rs:2',
+      'refrank/mid/src/alpha_user.rs:1',
+      'refrank/mid/src/alpha_user.rs:2',
+      'refrank/zed/src/user.rs:1',
+      'refrank/zed/src/user.rs:2',
+    ]);
+  } finally {
+    fs.rmSync(path.join(tmp, 'refrank'), { recursive: true, force: true });
+  }
+});
+
 /* ---------- ファイル内検索 (GET /api/grep) ---------- */
 
 interface GrepResponse {

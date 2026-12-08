@@ -219,6 +219,37 @@ export function runGitDefinitionGrep(name: string, lang: DefinitionLang, cwd: st
   return parseGrepRecords(out);
 }
 
+/* ---------- 参照をたどる（Rust / TypeScript・JavaScript / Python） ---------- */
+
+// 名前が使われている行を探す。定義へジャンプと同じ言語のファイルを、名前の
+// 単語一致（-w。`Widget` は `Widgets` や `my_Widget` に一致しない）で探し、
+// 定義の行（runGitDefinitionGrep が拾う行）は除く。言語サーバーは使わないので、
+// 同名の別の識別子やコメント・文字列の中の一致も含む。探す範囲は定義へ
+// ジャンプと同じく未追跡のファイルも含む（--untracked）。定義の行は上限で
+// 切る前に除くので、件数の上限と truncated は参照の行だけで数える。
+export function runGitReferenceGrep(name: string, lang: DefinitionLang, cwd: string): GrepOutcome {
+  const def = DEFINITION_LANGS[lang];
+  const args = ['grep', '-n', '--no-color', '-I', '-z', '-w', '-F', '--untracked', '-e', name];
+  args.push('--', ...def.pathspecs);
+  let out: string;
+  try {
+    out = git(args, cwd);
+  } catch (err) {
+    const e = err as { status?: number };
+    if (e.status === 1) return { results: [], truncated: false };
+    throw err;
+  }
+  // 各行は `path\0line\0text`。`path\0line\0` までを定義の行と突き合わせる。
+  const definitions = new Set(
+    runGitDefinitionGrep(name, lang, cwd).results.map((r) => `${r.path}\0${r.line}\0`)
+  );
+  const kept = out.split('\n').filter((record) => {
+    const lineEnd = record.indexOf('\0', record.indexOf('\0') + 1);
+    return lineEnd < 0 || !definitions.has(record.slice(0, lineEnd + 1));
+  });
+  return parseGrepRecords(kept.join('\n'));
+}
+
 /* ---------- 文字列に書かれたファイルパスへジャンプ ---------- */
 
 // 受け付けるパスの長さ上限（リクエストの検証は呼び出し側）。
