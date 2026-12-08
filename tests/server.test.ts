@@ -1288,10 +1288,69 @@ test('GET /api/definition は Rust の定義行を返す', async () => {
   try {
     const res = await fetch(`${baseUrl}/api/definition?name=Widget&lang=rust`);
     assert.equal(res.status, 200);
-    const data = (await res.json()) as { results: { path: string; line: number; text: string }[] };
-    assert.deepEqual(data.results, [{ path: 'def_sample.rs', line: 2, text: 'pub struct Widget;' }]);
+    const data = (await res.json()) as { results: { path: string; line: number; text: string; score: number }[] };
+    assert.deepEqual(data.results, [{ path: 'def_sample.rs', line: 2, text: 'pub struct Widget;', score: 0 }]);
   } finally {
     fs.rmSync(path.join(tmp, 'def_sample.rs'));
+  }
+});
+
+/* ---------- 文字列のファイルパスへジャンプ (GET /api/file-path) ---------- */
+
+test('GET /api/file-path はリポジトリの外を指しうる path を 400 で拒否する', async () => {
+  for (const bad of ['', '/etc/passwd', '../outside/x.sql', 'a/../../x.sql', 'a/b\0.sql', 'a\\b.sql', 'x'.repeat(1001)]) {
+    const res = await fetch(`${baseUrl}/api/file-path?path=${encodeURIComponent(bad)}`);
+    assert.equal(res.status, 400, JSON.stringify(bad));
+  }
+});
+
+test('GET /api/file-path は完全一致か末尾一致のファイルを定義へジャンプと同じ形で返す', async () => {
+  const dir = path.join(tmp, 'fp_apps', 'core', 'sqls');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'report.sql'), 'select 1;\n');
+  try {
+    const get = async (q: string) => {
+      const res = await fetch(`${baseUrl}/api/file-path?path=${encodeURIComponent(q)}`);
+      assert.equal(res.status, 200, q);
+      return res.json();
+    };
+    const hit = { results: [{ path: 'fp_apps/core/sqls/report.sql', line: 1, text: '' }], truncated: false };
+    assert.deepEqual(await get('core/sqls/report.sql'), hit);
+    assert.deepEqual(await get('./fp_apps/core/sqls/report.sql'), hit);
+    assert.deepEqual(await get('ore/sqls/report.sql'), { results: [], truncated: false });
+  } finally {
+    fs.rmSync(path.join(tmp, 'fp_apps'), { recursive: true, force: true });
+  }
+});
+
+test('GET /api/definition は from の use 文に一致する候補に高い score を付ける', async () => {
+  const files = {
+    'defscore/alpha-ctx/src/model.rs': 'pub struct Gadget;\n',
+    'defscore/beta-ctx/src/model.rs': 'pub struct Gadget;\n',
+    'defscore/app/src/main.rs': 'use beta_ctx::model::Gadget;\nfn main() { let _g: Gadget; }\n',
+  };
+  for (const [rel, body] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(tmp, rel)), { recursive: true });
+    fs.writeFileSync(path.join(tmp, rel), body);
+  }
+  try {
+    const res = await fetch(
+      `${baseUrl}/api/definition?name=Gadget&lang=rust&from=${encodeURIComponent('defscore/app/src/main.rs')}`
+    );
+    assert.equal(res.status, 200);
+    const data = (await res.json()) as { results: { path: string; score: number }[] };
+    const score = (p: string) => data.results.find((r) => r.path === p)?.score;
+    // beta / ctx / src / model の 4 単語が一致する。alpha-ctx は ctx / src / model の 3 単語。
+    assert.equal(score('defscore/beta-ctx/src/model.rs'), 4);
+    assert.ok(score('defscore/alpha-ctx/src/model.rs')! < 4);
+
+    // from が無ければ score はすべて 0（並びは画面側の既定どおり）。
+    const plain = (await (await fetch(`${baseUrl}/api/definition?name=Gadget&lang=rust`)).json()) as {
+      results: { score: number }[];
+    };
+    assert.ok(plain.results.every((r) => r.score === 0));
+  } finally {
+    fs.rmSync(path.join(tmp, 'defscore'), { recursive: true, force: true });
   }
 });
 

@@ -11,6 +11,10 @@ import { openRepoFileAt } from './repoView.js';
 // パターン一致だけなので、同名の定義が複数あれば候補一覧から選ばせる。
 // 対象はクリックしたファイルの拡張子が下の表にある言語のコードだけで、
 // 探す先も同じ言語のファイル。
+//
+// 位置が文字列の中で、その文字列がファイルパスの形（`/` を含む）なら識別子
+// ではなくパスとして GET /api/file-path でファイルを探し、同じ開き方・候補
+// 一覧で開く。こちらはファイルの言語を問わない。
 
 const LANG_BY_EXT = {
   rs: 'rust',
@@ -37,20 +41,60 @@ function filePathOf(td) {
   return f ? f.path : null;
 }
 
-// td の中の (node, offset) 位置にある識別子。shiki がトークンごとに span を
-// 分けるので、td 全体の文字列上の位置に直してから前後に広げる。
-function identifierAt(td, node, offset) {
+// td の中の (node, offset) 位置を td 全体の文字列上の位置に直す。shiki が
+// トークンごとに span を分けるので、node の中の offset のままでは前後を見られない。
+function textIndexOf(td, node, offset) {
   const range = document.createRange();
   range.setStart(td, 0);
   range.setEnd(node, offset);
+  return range.toString().length;
+}
+
+// td の中の (node, offset) 位置にある識別子と、その直前の修飾（Rust の
+// `a::b::`、TypeScript / Python の `ns.`）。
+function identifierAt(td, node, offset) {
   const text = td.textContent || '';
-  const pos = range.toString().length;
+  const pos = textIndexOf(td, node, offset);
   let start = pos;
   let end = pos;
   while (start > 0 && IDENT_CHAR.test(text[start - 1])) start--;
   while (end < text.length && IDENT_CHAR.test(text[end])) end++;
   const word = text.slice(start, end);
-  return IDENT.test(word) ? word : null;
+  if (!IDENT.test(word)) return null;
+  const q = /((?:[A-Za-z_][A-Za-z0-9_]*::)+|(?:[A-Za-z_][A-Za-z0-9_]*\.)+)$/.exec(text.slice(0, start));
+  return { name: word, qual: q ? q[1].replace(/(::|\.)$/, '') : '' };
+}
+
+// ファイルパスの形: `/` で区切った 2 つ以上の部分（英数字・`_` `.` `-` `@` と
+// 非 ASCII の文字）で、先頭の `./` は許す。`.` と `..` だけの部分は認めない
+// （サーバーは `..` を弾く）。`${dir}/x.sql` のような埋め込みや URL は外れる。
+const PATH_SEGMENT = '[\\w.@\\-\\u00a0-\\uffff]+';
+const FILE_PATH = new RegExp('^(\\./)?' + PATH_SEGMENT + '(/' + PATH_SEGMENT + ')+$');
+
+function isFilePath(s) {
+  return FILE_PATH.test(s) && !s.replace(/^\.\//, '').split('/').some(function (seg) {
+    return seg === '.' || seg === '..';
+  });
+}
+
+const QUOTES = '\'"`';
+const STRING_STOP = /[\s'"`]/;
+
+// td の中の (node, offset) 位置が文字列の中なら、その文字列がファイルパスの形の
+// ときだけ中身を返す。shiki のトークンの分け方は言語や文法で違うので、位置から
+// 空白とクォート以外の文字を前後に広げ、両端が同じクォートで閉じているかで
+// 文字列の中と見なす（f"..." や r'...' のような前置きも両端のクォートで拾える）。
+function stringPathAt(td, node, offset) {
+  const text = td.textContent || '';
+  const pos = textIndexOf(td, node, offset);
+  let start = pos;
+  let end = pos;
+  while (start > 0 && !STRING_STOP.test(text[start - 1])) start--;
+  while (end < text.length && !STRING_STOP.test(text[end])) end++;
+  const open = text[start - 1];
+  if (!open || open !== text[end] || QUOTES.indexOf(open) < 0) return null;
+  const s = text.slice(start, end);
+  return isFilePath(s) ? s : null;
 }
 
 function caretFromPoint(x, y) {
@@ -71,7 +115,8 @@ function codeCellOf(node) {
   return el ? el.closest('td.code') : null;
 }
 
-// 近いものを先に: 同じファイル → パスの先頭が長く一致する順（同じクレート・
+// 近いものを先に: import / use 文から割り出したモジュールとの一致（score。
+// サーバーが付ける）→ 同じファイル → パスの先頭が長く一致する順（同じクレート・
 // モジュールの定義が上に来る）→ パスと行の順。
 function rankResults(results, fromPath) {
   const fromParts = String(fromPath).split('/');
@@ -82,7 +127,8 @@ function rankResults(results, fromPath) {
     return n;
   }
   return results.slice().sort(function (a, b) {
-    return (b.path === fromPath ? 1 : 0) - (a.path === fromPath ? 1 : 0) ||
+    return (b.score || 0) - (a.score || 0) ||
+      (b.path === fromPath ? 1 : 0) - (a.path === fromPath ? 1 : 0) ||
       shared(b.path) - shared(a.path) ||
       (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) ||
       a.line - b.line;
@@ -96,22 +142,36 @@ function closePopup() {
   popup = null;
 }
 
-// 同名の定義が複数あるときの候補一覧。クリック位置の近くに出す。
-function showCandidates(name, results, td, x, y) {
+// 同名の定義（一致するファイル）が複数あるときの候補一覧。クリック位置の近くに出す。
+function showCandidates(title, results, td, x, y) {
   closePopup();
   popup = document.createElement('div');
   popup.className = 'definition-popup';
   const head = document.createElement('div');
   head.className = 'definition-popup-title';
-  head.textContent = name + ' の定義候補 (' + results.length + ')';
+  head.textContent = title + ' (' + results.length + ')';
   popup.appendChild(head);
+  // 確度が高い候補に ★: import / use 文から割り出したモジュールとの一致
+  // （score）が最も高く、それより低い候補もあるとき、その最高点の候補に付ける。
+  // 全候補が同点（手がかりなし、または区別できない）なら付けない。
+  const scores = results.map(function (r) { return r.score || 0; });
+  const top = Math.max.apply(null, scores);
+  const starred = top > 0 && Math.min.apply(null, scores) < top;
   results.forEach(function (r) {
     const item = document.createElement('button');
     item.type = 'button';
-    item.className = 'definition-popup-item';
+    const likely = starred && (r.score || 0) === top;
+    item.className = 'definition-popup-item' + (likely ? ' definition-popup-likely' : '');
+    if (likely) item.title = 'import / use 文の取り込み元と一致する候補';
     const loc = document.createElement('span');
     loc.className = 'definition-popup-loc';
-    loc.textContent = r.path + ':' + r.line;
+    if (likely) {
+      const star = document.createElement('span');
+      star.className = 'definition-popup-star';
+      star.textContent = '★ ';
+      loc.appendChild(star);
+    }
+    loc.appendChild(document.createTextNode(r.path + ':' + r.line));
     const text = document.createElement('span');
     text.className = 'definition-popup-text';
     text.textContent = r.text.trim();
@@ -134,30 +194,54 @@ function showCandidates(name, results, td, x, y) {
 // 右ペインのビューア。from はジャンプ元のコードセルで、戻る先の記録に使う。
 let openAt: (path: string, line: number, from: any) => unknown = openRepoFileAt;
 
-function jumpToDefinition(name, lang, fromPath, td, x, y) {
-  api('GET', '/api/definition?name=' + encodeURIComponent(name) + '&lang=' + lang).then(function (data) {
-    const results = rankResults(data.results || [], fromPath);
-    if (!results.length) {
-      showToast('定義が見つかりません', name + ' の定義行は見つかりませんでした');
-      return;
-    }
-    if (results.length === 1) {
-      openAt(results[0].path, results[0].line, td);
-      return;
-    }
-    showCandidates(name, results, td, x, y);
+// 探した結果を開く: 1 件ならそのまま、複数なら候補一覧、0 件なら知らせるだけ。
+function openResults(data, fromPath, td, x, y, candidatesTitle, notFoundTitle, notFoundBody) {
+  const results = rankResults(data.results || [], fromPath);
+  if (!results.length) {
+    showToast(notFoundTitle, notFoundBody);
+    return;
+  }
+  if (results.length === 1) {
+    openAt(results[0].path, results[0].line, td);
+    return;
+  }
+  showCandidates(candidatesTitle, results, td, x, y);
+}
+
+function jumpToDefinition(name, qual, lang, fromPath, td, x, y) {
+  api('GET', '/api/definition?name=' + encodeURIComponent(name) + '&lang=' + lang +
+    '&from=' + encodeURIComponent(fromPath) + '&qual=' + encodeURIComponent(qual)).then(function (data) {
+    openResults(data, fromPath, td, x, y,
+      name + ' の定義候補', '定義が見つかりません', name + ' の定義行は見つかりませんでした');
   }).catch(function (err) {
     showToast('定義を探せませんでした', String(err));
   });
 }
 
+function jumpToFilePath(filePath, fromPath, td, x, y) {
+  api('GET', '/api/file-path?path=' + encodeURIComponent(filePath)).then(function (data) {
+    openResults(data, fromPath, td, x, y,
+      filePath + ' に一致するファイル', 'ファイルが見つかりません', filePath + ' に一致するファイルは見つかりませんでした');
+  }).catch(function (err) {
+    showToast('ファイルを探せませんでした', String(err));
+  });
+}
+
 // 識別子とファイルが揃っていて、そのファイルが対応言語ならジャンプする。
-function tryJump(td, name, x, y) {
-  if (!td || !name) return false;
+// ident は identifierAt の戻り値（{ name, qual }）。
+function tryJump(td, ident, x, y) {
+  if (!td || !ident) return false;
   const fromPath = filePathOf(td);
   const lang = fromPath && langOf(fromPath);
   if (!lang) return false;
-  jumpToDefinition(name, lang, fromPath, td, x, y);
+  jumpToDefinition(ident.name, ident.qual, lang, fromPath, td, x, y);
+  return true;
+}
+
+// 文字列のファイルパスへのジャンプ。言語を問わない。
+function tryPathJump(td, filePath, x, y) {
+  if (!td || !filePath) return false;
+  jumpToFilePath(filePath, filePathOf(td) || '', td, x, y);
   return true;
 }
 
@@ -170,7 +254,9 @@ export function setupDefinitionJump(open?: (path: string, line: number, from: an
     if (!td) return;
     const caret = caretFromPoint(e.clientX, e.clientY);
     if (!caret || !td.contains(caret.node)) return;
-    if (tryJump(td, identifierAt(td, caret.node, caret.offset), e.clientX, e.clientY)) {
+    // 文字列のファイルパスを先に見て、パスでなければ識別子として扱う。
+    if (tryPathJump(td, stringPathAt(td, caret.node, caret.offset), e.clientX, e.clientY) ||
+        tryJump(td, identifierAt(td, caret.node, caret.offset), e.clientX, e.clientY)) {
       e.preventDefault();
     }
   });
@@ -185,12 +271,26 @@ export function setupDefinitionJump(open?: (path: string, line: number, from: an
     if (!sel || !sel.rangeCount) return;
     const td = codeCellOf(sel.anchorNode);
     if (!td) return;
-    // 選択中ならその文字列、カーソルだけならその位置の識別子。
-    const picked = sel.isCollapsed
-      ? identifierAt(td, sel.anchorNode, sel.anchorOffset)
-      : sel.toString().trim();
-    if (!picked || !IDENT.test(picked)) return;
     const rect = sel.getRangeAt(0).getBoundingClientRect();
-    if (tryJump(td, picked, rect.left, rect.bottom)) e.preventDefault();
+    // カーソルだけなら、その位置の文字列のファイルパスか識別子。選択中なら、
+    // その文字列がファイルパスの形か識別子のときだけ。
+    if (sel.isCollapsed) {
+      if (tryPathJump(td, stringPathAt(td, sel.anchorNode, sel.anchorOffset), rect.left, rect.bottom) ||
+          tryJump(td, identifierAt(td, sel.anchorNode, sel.anchorOffset), rect.left, rect.bottom)) {
+        e.preventDefault();
+      }
+      return;
+    }
+    const picked = sel.toString().trim();
+    if (isFilePath(picked)) {
+      if (tryPathJump(td, picked, rect.left, rect.bottom)) e.preventDefault();
+      return;
+    }
+    // 識別子は選択範囲の端の位置で修飾ごと取り、選択した文字列と一致するときだけ使う。
+    const ident = identifierAt(td, sel.focusNode, sel.focusOffset) ||
+      identifierAt(td, sel.anchorNode, sel.anchorOffset);
+    if (ident && ident.name === picked && tryJump(td, ident, rect.left, rect.bottom)) {
+      e.preventDefault();
+    }
   });
 }
