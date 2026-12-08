@@ -313,7 +313,7 @@
     if (interrupted) {
       parts.push(`⏸ 中断中 (${new Date(interrupted.at).toLocaleString()}${interrupted.note ? ` — ${interrupted.note}` : ''})`);
     }
-    const checkTotal = session.tabs.reduce((n, t) => n + (typeof t.check === 'number' ? t.check : 0), 0);
+    const checkTotal = checkTotalOf(session.tabs);
     const unresolvedTotal = session.tabs.reduce((n, t) => n + (typeof t.unresolved === 'number' ? t.unresolved : 0), 0);
     if (checkTotal > 0) parts.push(`要確認 ${checkTotal}件`);
     if (unresolvedTotal > 0) parts.push(`未解決 ${unresolvedTotal}件`);
@@ -655,11 +655,30 @@
     el.memoBtn.hidden = !currentMemo();
   }
 
+  // 全タブの「要確認」件数の合計（ステータスバーとブラウザのタブの印で共通）
+  function checkTotalOf(tabs) {
+    return tabs.reduce((n, t) => n + (typeof t.check === 'number' ? t.check : 0), 0);
+  }
+
+  // ブラウザのタブの「要確認」の印: 件数があればタイトルの先頭に (件数) を付け、アイコンの右上に赤い点を重ねる。
+  // 元のアイコンは shell.html の <link rel="icon"> だけに持ち、赤い点付きはそこから作る。
+  // 同じ値のときは書き換えない（ポーリングのたびにアイコンがちらつかないように）
+  const faviconLink = document.querySelector('link[rel="icon"]');
+  const FAVICON_BASE = faviconLink.getAttribute('href');
+  const FAVICON_CHECK = FAVICON_BASE.replace(/<\/svg>$/, "<circle cx='25.5' cy='6.5' r='6' fill='%23f85149'/></svg>");
+
+  function renderBrowserTab(checkTotal) {
+    const title = `${checkTotal > 0 ? `(${checkTotal}) ` : ''}${session.title} - review-hub`;
+    if (document.title !== title) document.title = title;
+    const href = checkTotal > 0 ? FAVICON_CHECK : FAVICON_BASE;
+    if (faviconLink.getAttribute('href') !== href) faviconLink.setAttribute('href', href);
+  }
+
   function render() {
     if (!session) return;
     // ドラッグ中の再構築はつかんだ要素を DOM から消してしまうので、次のポーリングに回す
     if (draggingTabId) return;
-    document.title = `${session.title} - review-hub`;
+    renderBrowserTab(checkTotalOf(session.tabs));
     el.title.textContent = session.title;
     renderStatusBar();
     renderMemoButton();
