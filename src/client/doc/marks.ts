@@ -2,10 +2,12 @@ import { bodySnippet } from '../dom.js';
 import { stripMarkdown } from '../markdown.js';
 import { frameDoc } from './resolve.js';
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
 /* ---------- frame annotation (marks / element outlines) ---------- */
 
 export function clearDocMarks(doc) {
-  const marks = doc.querySelectorAll('mark.ark-mark');
+  const marks = doc.querySelectorAll('mark.ark-mark, tspan.ark-mark');
   for (let i = 0; i < marks.length; i++) {
     const m = marks[i];
     const p = m.parentNode;
@@ -30,10 +32,17 @@ function wrapTextNodeSegment(doc, node, s, e, topId, title) {
   if (s === e) return;
   const target = s > 0 ? node.splitText(s) : node;
   if (e - s < target.nodeValue.length) target.splitText(e - s);
-  const mark = doc.createElement('mark');
-  mark.className = 'ark-mark';
+  // An HTML <mark> inside SVG <text> is not rendered and hides the wrapped
+  // text with it, so text under an SVG parent gets an SVG <tspan> instead.
+  // SVG elements have no title property, and a <title> child would add its
+  // text to docTextIndex and shift offsets, so SVG marks have no hover text
+  // (SVG element anchors in markDocElement have none either).
+  const inSvg = target.parentNode.namespaceURI === SVG_NS;
+  const mark = inSvg ? doc.createElementNS(SVG_NS, 'tspan') : doc.createElement('mark');
+  // className is a read-only SVGAnimatedString on SVG elements.
+  mark.setAttribute('class', 'ark-mark');
   mark.setAttribute('data-ark-comment', topId);
-  mark.title = title;
+  if (!inSvg) mark.title = title;
   target.parentNode.insertBefore(mark, target);
   mark.appendChild(target);
 }

@@ -28,11 +28,15 @@ import { frameDoc } from './resolve.js';
 const DOC_FRAME_CSS =
   'mark.ark-mark { background: rgba(210, 153, 34, 0.35); border-bottom: 2px solid rgba(210, 153, 34, 0.9); ' +
   'color: inherit; cursor: pointer; }\n' +
+  // SVG text has no background box: tint the glyphs and underline instead.
+  'tspan.ark-mark { fill: rgb(210, 153, 34); text-decoration: underline; cursor: pointer; }\n' +
   '.ark-el-anchor { outline: 2px solid rgba(88, 166, 255, 0.7); outline-offset: 2px; cursor: pointer; }\n' +
   '.ark-pick-hover { outline: 2px dashed rgba(88, 166, 255, 0.95) !important; outline-offset: 2px; }\n' +
   'body.ark-picking, body.ark-picking * { cursor: crosshair !important; }\n' +
   '.ark-flash, mark.ark-mark.ark-flash { background: rgba(88, 166, 255, 0.35) !important; }\n' +
+  'tspan.ark-mark.ark-flash { fill: rgb(88, 166, 255) !important; }\n' +
   'html.ark-marks-hidden mark.ark-mark { background: transparent; border-bottom: 0; cursor: inherit; }\n' +
+  'html.ark-marks-hidden tspan.ark-mark { fill: inherit; text-decoration: none; cursor: inherit; }\n' +
   'html.ark-marks-hidden .ark-el-anchor { outline: none; cursor: inherit; }';
 
 export function docFrameReady() {

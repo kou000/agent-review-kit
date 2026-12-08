@@ -215,9 +215,10 @@ export function setDocPickMode(on) {
 // every render — a selector that includes one can never resolve again.
 // Targets picked on (or inside) a mark climb out to the real element.
 // Marks wrap only text nodes, so the chain is at most a few marks deep.
+// Inside SVG text the mark is a <tspan> (nodeName keeps its lowercase there).
 function climbOutOfMarks(el) {
   while (
-    el && el.nodeType === 1 && el.nodeName === 'MARK' &&
+    el && el.nodeType === 1 && (el.nodeName === 'MARK' || el.nodeName === 'tspan') &&
     el.classList.contains('ark-mark')
   ) {
     el = el.parentElement;
