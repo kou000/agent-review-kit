@@ -408,12 +408,16 @@ PR/MR のスレッドへの返信は外部に公開される操作なので、�
 
 diff ではなく、実装プラン・設計書・調査結果などの任意HTMLをブラウザでレンダリング済みのまま見せてレビューさせたい場合の変形モード。ユーザーは要素クリック（要素選択モード）または文章のドラッグ選択でコメントする。ループの仕組み（serve / wait-comments / resolve）は通常と同一で、`generate` の代わりに `publish-html` でHTMLを登録・更新する。
 
-1. レビュー対象のHTML（実装プラン等）を生成する。自己完結HTML（インラインCSS、外部リソース参照なし、スクリプト不要）にすること。HTMLは加工されずそのまま保存されるが、表示は iframe + CSP のためスクリプトは実行されず、外部CDN画像・外部CSS 等の外部リソースは読み込まれない（「セキュリティ」参照）。
+1. レビュー対象のHTML（実装プラン等）を生成する。自己完結HTML（インラインCSS、外部リソース参照なし、スクリプト不要）にすること。HTMLは加工されずそのまま保存されるが、表示は iframe + CSP のためスクリプトは実行されず、外部CDN画像・外部CSS 等の外部リソースは読み込まれない（「セキュリティ」参照）。スクリーンショット・録画などのファイルを見せたい場合だけは、HTML から相対パス（`assets/x.png` など）で参照し、手順2で `--assets` に渡す（画像・動画・音声だけが表示される。CSS・フォントは読み込まれない）。
 2. 登録する:
 
    ```bash
    agent-review-kit publish-html --input <path> --document-id <id> --title "<タイトル>"
+   # HTML が相対パスで参照する画像・動画のディレクトリも一緒に出す場合
+   agent-review-kit publish-html --input <dir>/index.html --assets <dir>/assets --document-id <id> --title "<タイトル>"
    ```
+
+   `--assets` のディレクトリの中身は `/doc/<id>/assets/` で配信され、本文の `assets/x.png` がそこを指す。同じ `--document-id` で `--assets` 付きで再登録すると素材は置き換わり、`--assets` なしなら登録済みの素材が残る。素材の上限は合計 500MB（HTML 本体の 5MB とは別）。
 
 3. サーバーが未起動なら手順2と同じ確認方法で `agent-review-kit serve` をバックグラウンド起動する（Claude Code では手順2と同じく setsid nohup で切り離す）。
 4. ユーザーに `http://localhost:<実ポート>/doc/<id>` を案内する。「要素を選択してコメント」ボタンで要素クリック、または文章をドラッグ選択してコメントできることを添える。

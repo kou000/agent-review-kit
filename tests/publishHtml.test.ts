@@ -142,3 +142,86 @@ test('不正な document id は throw する', () => {
   assert.throws(() => publishHtml({ input, documentId: '../x', cwd: tmp }));
   assert.throws(() => publishHtml({ input, documentId: '', cwd: tmp }));
 });
+
+function documentsDir(): string {
+  const branchesDir = path.join(tmp, '.agent-review', 'branches');
+  const [branch] = fs.readdirSync(branchesDir);
+  return path.join(branchesDir, branch, 'documents');
+}
+
+function makeAssetsDir(name: string, files: Record<string, string | Buffer>): string {
+  const dir = path.join(tmp, name);
+  for (const [rel, content] of Object.entries(files)) {
+    const file = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+  }
+  return dir;
+}
+
+test('--assets はディレクトリの中身（サブディレクトリ含む）を documents/<id>/assets/ に取り込む', () => {
+  const input = writeHtmlFile('asset1.html', '<p><img src="assets/a.png"></p>');
+  const assets = makeAssetsDir('assets-src-1', {
+    'a.png': Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+    'videos/b.webm': 'webm-bytes',
+  });
+  const result = JSON.parse(
+    captureLog(() => publishHtml({ input, documentId: 'asset-1', assets, cwd: tmp }))[0]
+  ) as { assetsDir: string; assetFiles: number; assetBytes: number; revision: number };
+  const stored = path.join(documentsDir(), 'asset-1', 'assets');
+  assert.equal(result.assetsDir, stored);
+  assert.equal(result.assetFiles, 2);
+  assert.equal(result.assetBytes, 4 + 'webm-bytes'.length);
+  assert.deepEqual(fs.readFileSync(path.join(stored, 'a.png')), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  assert.equal(fs.readFileSync(path.join(stored, 'videos', 'b.webm'), 'utf8'), 'webm-bytes');
+});
+
+test('--assets 付きの再 publish は素材を置き換え、--assets なしの再 publish は素材を残す', () => {
+  const input = writeHtmlFile('asset2.html', '<p>x</p>');
+  const first = makeAssetsDir('assets-src-2a', { 'old.png': 'old', 'keep.png': 'v1' });
+  captureLog(() => publishHtml({ input, documentId: 'asset-2', assets: first, cwd: tmp }));
+  const stored = path.join(documentsDir(), 'asset-2', 'assets');
+
+  const second = makeAssetsDir('assets-src-2b', { 'keep.png': 'v2', 'new.webm': 'new' });
+  captureLog(() => publishHtml({ input, documentId: 'asset-2', assets: second, cwd: tmp }));
+  assert.deepEqual(fs.readdirSync(stored).sort(), ['keep.png', 'new.webm']);
+  assert.equal(fs.readFileSync(path.join(stored, 'keep.png'), 'utf8'), 'v2');
+  // No staging / old dirs are left behind next to assets/.
+  assert.deepEqual(fs.readdirSync(path.dirname(stored)), ['assets']);
+
+  const out = JSON.parse(
+    captureLog(() => publishHtml({ input, documentId: 'asset-2', cwd: tmp }))[0]
+  ) as Record<string, unknown>;
+  assert.equal(out.assetsDir, undefined);
+  assert.deepEqual(fs.readdirSync(stored).sort(), ['keep.png', 'new.webm']);
+});
+
+test('--assets の合計が上限（500MB）を超えるとエラーで、本文も素材も変わらない', () => {
+  const input = writeHtmlFile('asset3.html', '<p>v1</p>');
+  const small = makeAssetsDir('assets-src-3a', { 'a.png': 'a' });
+  captureLog(() => publishHtml({ input, documentId: 'asset-3', assets: small, cwd: tmp }));
+
+  // Sparse files: the size is reported without using the disk space.
+  const big = path.join(tmp, 'assets-src-3b');
+  fs.mkdirSync(big);
+  fs.writeFileSync(path.join(big, 'a.webm'), '');
+  fs.truncateSync(path.join(big, 'a.webm'), 300 * 1024 * 1024);
+  fs.writeFileSync(path.join(big, 'b.webm'), '');
+  fs.truncateSync(path.join(big, 'b.webm'), 201 * 1024 * 1024);
+  const input2 = writeHtmlFile('asset3b.html', '<p>v2</p>');
+  assert.throws(
+    () => publishHtml({ input: input2, documentId: 'asset-3', assets: big, cwd: tmp }),
+    /合計サイズが大きすぎます/
+  );
+  const docs = documentsDir();
+  assert.equal(fs.readFileSync(path.join(docs, 'asset-3.html'), 'utf8'), '<p>v1</p>');
+  assert.deepEqual(fs.readdirSync(path.join(docs, 'asset-3', 'assets')), ['a.png']);
+});
+
+test('--assets にディレクトリ以外を渡すとエラーになる', () => {
+  const input = writeHtmlFile('asset4.html', '<p>x</p>');
+  assert.throws(
+    () => publishHtml({ input, documentId: 'asset-4', assets: input, cwd: tmp }),
+    /ディレクトリを指定してください/
+  );
+});

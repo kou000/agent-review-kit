@@ -184,5 +184,6 @@ hub はフェーズを跨いで常駐する前提。例外は `/interrupt`（中
 
 - ark ページ内の「レビュー終了」ボタンは **ark サーバを停止させる**。承認はタブ上部の
   承認ボタンで行い、「レビュー終了」は押さない（復旧手順は my-review-hub スキルの手順 8）
-- ark の doc（publish-html）は CSP により外部ファイル参照不可。E2E の動画・スクショを
-  そのまま見せたい場合は static タブ（hub 配信）を使う
+- ark の doc（publish-html）は CSP により外部ファイル参照不可。E2E の動画・スクショは
+  `publish-html --assets <dir>` で取り込み、HTML から相対パス（`assets/x.png`）で参照すれば ark-doc タブで表示できる
+  （コメントも付けられる）。static タブ（hub 配信）はコメント不要のときに使う

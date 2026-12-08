@@ -122,7 +122,8 @@ echo "<Claude のセッションID>" > ~/.review-hub/sessions/<hub のセッシ�
   - テンプレートは表を本文幅より広げ、収まらない分は横スクロールにするが、これは最後の手段と考える
 - 補助クラス: `class="meta"`（薄字の日付行）/ `class="ok"`（PASS 等の緑）/ `class="warn"`（黄）/
   `class="note"`（枠付き注記）
-- script 不可・画像は data URI のみ・全体 5MB 上限（ark の sanitize / CSP 制約）
+- script 不可・HTML 本体は 5MB 上限（ark の sanitize / CSP 制約）。画像は data URI か、`publish-html --assets` で
+  取り込んだファイルを相対パス（`assets/x.png`）で参照する（画像・動画だけ。CSS・フォントは読み込まれない）
 - hub に載せた doc は、publish-html した後に hub で表示を確認する。表のセルの文字色、本文の `.doc` の付け忘れ、
   style ブロックの欠落を見る
 
@@ -227,9 +228,12 @@ $RH add-tab --session TICKET-123 --id diff-backend --title "差分 (backend)" \
   --type ark-diff --project-dir <repoDir> \
   --approval-label "PR 作成を承認"    # GitLab なら "MR 作成を承認"
 
-# (c) 静的レポート — E2E フルレポート等のディレクトリを hub が直接配信（動画再生可）
+# (c) E2E 結果 — レポート（index.html と assets/ のスクショ・録画）を素材ごと docspace の ark に出す
+#     （コメント可・動画再生可。再実行時は同じ document-id に --preserve-finished を付けて publish し直す）
+cd <docspaceDir> && $ARK publish-html --input <reportDir>/index.html --assets <reportDir>/assets \
+  --document-id e2e-report --title "E2E結果"
 $RH add-tab --session TICKET-123 --id e2e-report --title "E2E結果" \
-  --type static --path <reportDir> --entry index.html \
+  --type ark-doc --project-dir <docspaceDir> --doc-id e2e-report \
   --approval-label "E2E 確認OK"
 ```
 
@@ -277,7 +281,7 @@ cd <repoDir> && $ARK wait-comments --diff-only --timeout 6600         # 差分�
 
 **承認コメント**: 本文が `【承認】` で始まるコメント（`【承認】「<ボタンのラベル>」が押されました（タブ: <タブ名>）`）。
 投稿先はタブ種別で決まる: ark-doc タブ → そのドキュメント宛（`documentId` 付き）、ark-diff タブ → その repo の
-ark の全体コメント、static タブ（E2E結果など）→ docspace の全体コメント。タブの ark が止まっていれば
+ark の全体コメント、static タブ → docspace の全体コメント。タブの ark が止まっていれば
 docspace の全体コメントに回る。届いたら:
 
 1. どのゲートの承認かをラベルで判断する（`$RH approve-status --session <id>` でも確認できる）
@@ -410,17 +414,14 @@ hub サーバは 30 秒ごとに各セッション（中断中を除く）のス
 6. 所有者ファイル（手順 2）に再開したセッションの ID を書き直し、フェーズに応じた waiter（スコープごとの wait-comments）を再起動し、hub の URL を案内して
    続きから進める
 
-## 7. E2E サマリ doc の作り方（コメント可能な E2E 結果）
+## 7. E2E 結果へのコメント
 
-static タブのフルレポートには ark コメントが付けられないため、コメントを受けたい場合は
-**サマリ doc（ark-doc）を併設**する:
+E2E レポートは手順 1 の (c) のとおり `publish-html --assets` で ark-doc タブに出すため、
+フルレポートにそのままコメントできる（別にサマリ doc を作らなくてよい）:
 
-- スクショは主要な数枚だけを縮小して **data URI** でインライン化する
-  （ark の doc は CSP により外部ファイル参照不可・HTML 全体で 5MB 上限）
-- 動画は埋め込まず、hub の static 配信 URL へのリンクにする:
-  `<a href="http://localhost:<hubPort>/static/<session>/<staticTabId>/assets/xxx.webm" target="_blank">動画</a>`
-  （ark のサニタイズは http リンクと target 属性を通す）
-- 変換例: `base64 -w0 shot.png` の出力を `<img src="data:image/png;base64,...">` に入れる
+- スクショ・録画はレポートの `assets/` を `--assets` で取り込み、HTML からは相対パス `assets/xxx.png` のまま参照する
+  （data URI 化は不要。素材は合計 500MB まで、HTML 本体は 5MB まで）
+- 承認（「E2E 確認OK」）とコメントは docspace の `wait-comments` に届く（`documentId: e2e-report`）
 
 ## 8. 「レビュー終了」誤操作からの復旧
 

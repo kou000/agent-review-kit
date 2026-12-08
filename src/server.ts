@@ -24,7 +24,7 @@ import {
   highlightFile,
   highlightSnapshot,
 } from './highlight';
-import { documentHtmlPath, findDocument } from './htmlDocument';
+import { documentAssetsDir, documentHtmlPath, findDocument, mimeForAsset } from './htmlDocument';
 import {
   COMMENT_IMAGE_ID_RE,
   MAX_IMAGE_BYTES,
@@ -144,6 +144,113 @@ function serveFile(res: http.ServerResponse, file: string, type: string): void {
     });
     res.end(data);
   });
+}
+
+// Map the raw (still percent-encoded) path after /doc/<id>/assets/ to a file
+// inside assetsDir, or null. Each segment is decoded on its own and must be a
+// plain name: '', '.', '..' and anything containing a separator (an encoded
+// %2F / backslash) or NUL are refused. The result is then checked against the
+// real path of assetsDir, so neither traversal nor a symlink can reach a file
+// outside it.
+function resolveDocAsset(assetsDir: string, rawRel: string): string | null {
+  const segments: string[] = [];
+  for (const raw of rawRel.split('/')) {
+    let seg: string;
+    try {
+      seg = decodeURIComponent(raw);
+    } catch {
+      return null;
+    }
+    if (seg === '' || seg === '.' || seg === '..' || /[/\\\0]/.test(seg)) return null;
+    segments.push(seg);
+  }
+  let root: string;
+  let real: string;
+  try {
+    root = fs.realpathSync(assetsDir);
+    real = fs.realpathSync(path.join(assetsDir, ...segments));
+  } catch {
+    return null;
+  }
+  const rel = path.relative(root, real);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  try {
+    if (!fs.statSync(real).isFile()) return null;
+  } catch {
+    return null;
+  }
+  return real;
+}
+
+// Parse a single-range `Range: bytes=...` header against a file size.
+// Returns null when the header should be ignored (absent, not bytes, several
+// ranges — answered with the full 200), 'unsatisfiable' for a 416.
+function parseByteRange(
+  header: string | undefined,
+  size: number
+): { start: number; end: number } | 'unsatisfiable' | null {
+  if (!header) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m) return null;
+  const [, a, b] = m;
+  if (a === '' && b === '') return null;
+  let start: number;
+  let end: number;
+  if (a === '') {
+    // Suffix range: the last N bytes.
+    const n = Number(b);
+    if (n === 0) return 'unsatisfiable';
+    start = Math.max(0, size - n);
+    end = size - 1;
+  } else {
+    start = Number(a);
+    end = b === '' ? size - 1 : Math.min(Number(b), size - 1);
+    if (b !== '' && Number(b) < start) return null;
+  }
+  if (start >= size) return 'unsatisfiable';
+  return { start, end };
+}
+
+// Stream one document asset. Range requests get a 206 so <video> can seek in
+// large recordings. The CSP forbids everything (and sandboxes the response)
+// so an SVG or other file opened directly in a tab can never run script on
+// this origin; it does not affect <img>/<video> use from the document.
+function serveAsset(req: http.IncomingMessage, res: http.ServerResponse, file: string): void {
+  let size: number;
+  try {
+    size = fs.statSync(file).size;
+  } catch {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not found');
+    return;
+  }
+  const headers: http.OutgoingHttpHeaders = {
+    'Content-Type': mimeForAsset(file),
+    'Cache-Control': 'no-store',
+    'Accept-Ranges': 'bytes',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+  };
+  const range = parseByteRange(req.headers.range, size);
+  if (range === 'unsatisfiable') {
+    res.writeHead(416, { ...headers, 'Content-Range': `bytes */${size}`, 'Content-Length': 0 });
+    res.end();
+    return;
+  }
+  const start = range ? range.start : 0;
+  const end = range ? range.end : size - 1;
+  if (range) {
+    headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+  }
+  headers['Content-Length'] = size === 0 ? 0 : end - start + 1;
+  res.writeHead(range ? 206 : 200, headers);
+  if (req.method === 'HEAD' || size === 0) {
+    res.end();
+    return;
+  }
+  const stream = fs.createReadStream(file, { start, end });
+  stream.on('error', () => res.destroy());
+  stream.pipe(res);
 }
 
 export function buildStatus(paths: ReviewPaths): Record<string, unknown> {
@@ -637,7 +744,9 @@ async function handle(
   // is the sole no-script guarantee (the body is stored verbatim): nothing in
   // default-src allows scripts, external fetches, form posts or <base> tricks.
   // Inline styles and data: images stay usable so agent-generated documents
-  // render as intended.
+  // render as intended. Images and media may also come from this server
+  // ('self') so the files published with `--assets` (screenshots, recordings)
+  // load from /doc/<id>/assets/; nothing outside this origin is reachable.
   const docContentMatch = /^\/doc\/([^/]+)\/content$/.exec(p);
   if (method === 'GET' && docContentMatch) {
     const id = decodeURIComponent(docContentMatch[1]);
@@ -657,11 +766,27 @@ async function handle(
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
         'Content-Security-Policy':
-          "default-src 'none'; img-src data:; media-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'",
+          "default-src 'none'; img-src data: 'self'; media-src data: 'self'; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'",
         'X-Content-Type-Options': 'nosniff',
       });
       res.end(data);
     });
+    return;
+  }
+
+  // Files published with the document (`publish-html --assets`), loaded by
+  // the body through relative paths such as `assets/x.png`.
+  const docAssetMatch = /^\/doc\/([^/]+)\/assets\/(.+)$/.exec(p);
+  if ((method === 'GET' || method === 'HEAD') && docAssetMatch) {
+    const id = decodeURIComponent(docAssetMatch[1]);
+    const meta = findDocument(paths, id);
+    const file = meta ? resolveDocAsset(documentAssetsDir(paths, meta.id), docAssetMatch[2]) : null;
+    if (!file) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+      return;
+    }
+    serveAsset(req, res, file);
     return;
   }
 

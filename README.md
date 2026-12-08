@@ -191,6 +191,7 @@ API:
 | GET | `/snapshot/:id` | 修正スナップショットの差分ページ（行を選ぶと、元コメントのスレッドへの返信としてコメントできる） |
 | GET | `/doc/:id` | HTMLレビューページ |
 | GET | `/doc/:id/content` | 登録した本文そのまま（no-script CSP付き、iframe用） |
+| GET | `/doc/:id/assets/:path` | `publish-html --assets` で取り込んだ素材（画像・動画など）。Content-Type は拡張子から、Range 指定には 206 で返す |
 | GET | `/api/documents` | 登録ドキュメント一覧 |
 | GET | `/api/documents/:id` | ドキュメントメタ（revision 監視用） |
 
@@ -412,6 +413,14 @@ agent-review-kit publish-html \
 #        "htmlFile":".../documents/auth-plan.html","url":"http://localhost:5179/doc/auth-plan"}
 # url はサーバー起動中（server.json の projectDir が一致）のみ。未起動時は null
 
+# HTML が相対パス（assets/x.png など）で参照する画像・動画も一緒に出す
+agent-review-kit publish-html \
+  --input ./verification-report/index.html \
+  --assets ./verification-report/assets \
+  --document-id e2e-report \
+  --title "E2E結果"
+# 出力に "assetsDir"・"assetFiles"・"assetBytes" が加わる
+
 # 特定ドキュメントのコメントだけ待つ
 agent-review-kit wait-comments --document-id auth-plan --timeout 0
 # --document-id 省略時は従来どおり diff・全ドキュメントのコメントを配達
@@ -419,6 +428,10 @@ agent-review-kit wait-comments --document-id auth-plan --timeout 0
 
 - `--document-id` は英数字で始まる64文字以内のスラッグ（`[A-Za-z0-9._-]`）
 - `--title` 省略時: 前回のタイトル → HTML の `<title>` → ID の順で決まる
+- `--assets <dir>`: ディレクトリの中身（サブディレクトリ含む）を `documents/<id>/assets/` に取り込み、`/doc/<id>/assets/<path>` で配信する。本文は `/doc/<id>/content` で配信されるので、HTML 内の相対パス `assets/x.png` がそのままこの素材を指す
+  - 同じ `--document-id` で `--assets` 付きで再登録すると素材は丸ごと置き換わる。`--assets` なしで再登録したときは登録済みの素材をそのまま残す
+  - 上限は HTML 本体（5MB）とは別に素材の合計 500MB。超えるとエラーになり、本文・素材とも変更しない
+  - 読み込めるのは画像（`img`）と動画・音声（`video` / `audio`）。CSS・フォントは CSP で遮断される（「セキュリティ」参照）
 - `publish-html` は `generate` と同様に finished マーカーをクリアする（レビュー再開）。レビュー中の再登録には `--preserve-finished` を付けると、同時にブラウザから届いた終了シグナルを消さない
 
 ### 表示・コメントUI（ブラウザ）
@@ -457,10 +470,16 @@ HTMLレビューのコメントは `file` / `side` / 行番号 が全て `null` 
 
 登録したHTMLは**加工せずそのまま保存**し、表示時の安全性はブラウザ側で担保する。登録元はユーザー自身のエージェントが生成した計画・テスト結果などのHTMLであることを前提とし、HTMLの中身（外部リンク等）にはツールは関与しない。エージェント生成HTML内のスクリプトが実行されないことは、次の2点で保証される:
 
-1. 本文は `/doc/<id>/content` から `Content-Security-Policy: default-src 'none'; img-src data:; media-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'` 付きで配信され、**スクリプト実行・外部通信・フォーム送信が遮断される**（インラインCSSと `data:` URI 画像/動画だけが有効）
+1. 本文は `/doc/<id>/content` から `Content-Security-Policy: default-src 'none'; img-src data: 'self'; media-src data: 'self'; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'` 付きで配信され、**スクリプト実行・外部通信・フォーム送信が遮断される**（インラインCSS、`data:` URI 画像/動画、同じサーバーが配信する画像/動画（`--assets` の素材）だけが有効）
 2. レビュー画面は本文を iframe 内にレンダリングし、コメントUIは親ページ側で動く（本文からコメント機構やレビューデータには触れられない）
 
-このため、外部リソース（CDN画像・外部CSS・Webフォント等）に依存するHTMLはブラウザがそれらの読み込みを遮断する。埋め込んだ状態でそのまま表示させたい要素は、自己完結（インラインCSS、`data:` URI 画像）で生成すること。
+このため、外部リソース（CDN画像・外部CSS・Webフォント等）に依存するHTMLはブラウザがそれらの読み込みを遮断する。埋め込んだ状態でそのまま表示させたい要素は、自己完結（インラインCSS、`data:` URI 画像）で生成するか、画像・動画は `--assets` で一緒に取り込んで相対パスで参照すること。
+
+`--assets` の素材の配信（`/doc/<id>/assets/<path>`）は次のとおり:
+
+- パスはセグメントごとにデコードし、`.`・`..`・区切り文字（`%2F`・`\`）を含むものを拒否したうえで、実パスが素材ディレクトリの中にあることを確かめる（パストラバーサルや symlink で外のファイルは読めない）
+- Content-Type は拡張子から決め（`nosniff`）、未知の拡張子は `application/octet-stream`。SVG は `image/svg+xml`
+- 素材のレスポンスにも `default-src 'none'; sandbox` の CSP を付けるため、SVG 等をタブで直接開いてもスクリプトは動かない
 
 ### データ配置
 
@@ -468,6 +487,7 @@ HTMLレビューのコメントは `file` / `side` / 行番号 が全て `null` 
 .agent-review/branches/<ブランチ>/documents/
   index.json          # {documents:[{id,title,revision,createdAt,updatedAt}]}
   <document-id>.html  # 登録した本文そのまま（表示時に no-script CSP で保護）
+  <document-id>/assets/  # publish-html --assets で取り込んだ素材（再登録で置き換え）
 ```
 
 ## コメントのデータ形式

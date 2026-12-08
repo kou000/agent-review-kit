@@ -97,6 +97,130 @@ test('GET /api/documents に登録した文書がある', async () => {
   assert.ok(data.documents.some((d) => d.id === documentId));
 });
 
+// Raw GET that sends the path exactly as given (fetch() would normalize
+// dot segments before the request leaves the client).
+function rawGet(
+  rawPath: string,
+  headers: Record<string, string> = {}
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
+  const { hostname, port } = new URL(baseUrl);
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname, port, path: rawPath, method: 'GET', headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () =>
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) })
+      );
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+const ASSET_DOC = 'asset-doc';
+const WEBM_BYTES = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 256));
+
+function publishAssetDoc(): void {
+  const input = path.join(tmp, 'asset-doc.html');
+  fs.writeFileSync(input, '<p><img src="assets/shot.png"><video src="assets/rec.webm"></video></p>');
+  const assets = path.join(tmp, 'asset-src');
+  fs.mkdirSync(path.join(assets, 'sub dir'), { recursive: true });
+  fs.writeFileSync(path.join(assets, 'shot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  fs.writeFileSync(path.join(assets, 'rec.webm'), WEBM_BYTES);
+  fs.writeFileSync(path.join(assets, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  fs.writeFileSync(path.join(assets, 'style.css'), 'p{color:red}');
+  fs.writeFileSync(path.join(assets, 'sub dir', '結果.jpg'), 'jpg');
+  fs.writeFileSync(path.join(assets, 'data.bin'), 'bin');
+  silence(() => publishHtml({ input, documentId: ASSET_DOC, assets, cwd: tmp }));
+  // A file next to the assets dir, which no asset URL may reach.
+  fs.writeFileSync(path.join(tmp, 'secret.txt'), 'TOP-SECRET-CONTENT');
+}
+
+test('GET /doc/<id>/content の CSP は画像・動画だけ同じオリジンを許し、スクリプト等は禁止のまま', async () => {
+  const res = await fetch(`${baseUrl}/doc/${documentId}/content`);
+  const csp = res.headers.get('content-security-policy') ?? '';
+  assert.ok(csp.includes("img-src data: 'self'"));
+  assert.ok(csp.includes("media-src data: 'self'"));
+  assert.ok(csp.includes("default-src 'none'"));
+  assert.ok(csp.includes("form-action 'none'"));
+  assert.ok(csp.includes("base-uri 'none'"));
+  assert.ok(!/script-src|connect-src|\*|https?:/.test(csp));
+});
+
+test('GET /doc/<id>/assets/<path> は取り込んだ素材を拡張子に応じた Content-Type で返す', async () => {
+  publishAssetDoc();
+  const cases: [string, string, string | Buffer][] = [
+    ['shot.png', 'image/png', Buffer.from([0x89, 0x50, 0x4e, 0x47])],
+    ['rec.webm', 'video/webm', WEBM_BYTES],
+    ['icon.svg', 'image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg"></svg>'],
+    ['style.css', 'text/css; charset=utf-8', 'p{color:red}'],
+    [`${encodeURIComponent('sub dir')}/${encodeURIComponent('結果.jpg')}`, 'image/jpeg', 'jpg'],
+    ['data.bin', 'application/octet-stream', 'bin'],
+  ];
+  for (const [rel, type, body] of cases) {
+    const res = await fetch(`${baseUrl}/doc/${ASSET_DOC}/assets/${rel}`);
+    assert.equal(res.status, 200, rel);
+    assert.equal(res.headers.get('content-type'), type, rel);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('accept-ranges'), 'bytes');
+    // Opened directly in a tab, an asset (e.g. an SVG) must not run script.
+    const csp = res.headers.get('content-security-policy') ?? '';
+    assert.ok(csp.includes("default-src 'none'") && csp.includes('sandbox'), rel);
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), Buffer.from(body), rel);
+  }
+});
+
+test('GET /doc/<id>/assets/<path> は Range 指定に 206 で部分を返し、範囲外は 416', async () => {
+  const url = `${baseUrl}/doc/${ASSET_DOC}/assets/rec.webm`;
+  const mid = await fetch(url, { headers: { Range: 'bytes=100-199' } });
+  assert.equal(mid.status, 206);
+  assert.equal(mid.headers.get('content-range'), 'bytes 100-199/1000');
+  assert.equal(mid.headers.get('content-length'), '100');
+  assert.deepEqual(Buffer.from(await mid.arrayBuffer()), WEBM_BYTES.subarray(100, 200));
+
+  const open = await fetch(url, { headers: { Range: 'bytes=900-' } });
+  assert.equal(open.status, 206);
+  assert.equal(open.headers.get('content-range'), 'bytes 900-999/1000');
+  assert.deepEqual(Buffer.from(await open.arrayBuffer()), WEBM_BYTES.subarray(900));
+
+  const suffix = await fetch(url, { headers: { Range: 'bytes=-10' } });
+  assert.equal(suffix.status, 206);
+  assert.equal(suffix.headers.get('content-range'), 'bytes 990-999/1000');
+
+  const beyond = await fetch(url, { headers: { Range: 'bytes=5000-' } });
+  assert.equal(beyond.status, 416);
+  assert.equal(beyond.headers.get('content-range'), 'bytes */1000');
+  await beyond.arrayBuffer();
+});
+
+test('GET /doc/<id>/assets/ はパストラバーサル・symlink・未知の文書・存在しない素材を 404 にする', async () => {
+  const storedAssets = path.join(
+    reviewPaths(tmp).documentsDir,
+    ASSET_DOC,
+    'assets'
+  );
+  fs.symlinkSync(path.join(tmp, 'secret.txt'), path.join(storedAssets, 'link.txt'));
+  const bad = [
+    `/doc/${ASSET_DOC}/assets/../../../../secret.txt`,
+    `/doc/${ASSET_DOC}/assets/%2e%2e/%2e%2e/%2e%2e/%2e%2e/secret.txt`,
+    `/doc/${ASSET_DOC}/assets/..%2f..%2f..%2f..%2fsecret.txt`,
+    `/doc/${ASSET_DOC}/assets/..%5c..%5csecret.txt`,
+    `/doc/${ASSET_DOC}/assets/%2Fetc%2Fpasswd`,
+    `/doc/${ASSET_DOC}/assets/shot.png%00`,
+    `/doc/${ASSET_DOC}/assets/sub%20dir`,
+    `/doc/${ASSET_DOC}/assets/link.txt`,
+    `/doc/${ASSET_DOC}/assets/missing.png`,
+    `/doc/no-such-doc/assets/shot.png`,
+    `/doc/${documentId}/assets/shot.png`,
+  ];
+  for (const p of bad) {
+    const res = await rawGet(p);
+    assert.equal(res.status, 404, p);
+    assert.ok(!res.body.toString().includes('TOP-SECRET-CONTENT'), p);
+  }
+});
+
 test('POST /api/comments（kind: element）は 201 で documentId/htmlTarget を返す', async () => {
   const res = await fetch(`${baseUrl}/api/comments`, {
     method: 'POST',

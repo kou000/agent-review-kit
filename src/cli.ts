@@ -31,6 +31,10 @@ Commands:
     --input <path>         レビュー対象の HTML ファイル（必須）
     --document-id <id>     ドキュメントID。英数字で始まる 64 文字以内のスラッグ（必須）
     --title <text>         表示タイトル（省略時: 前回のタイトル → HTML の <title> → ID）
+    --assets <dir>         HTML が相対パス（assets/x.png など）で参照する画像・動画などの
+                           ディレクトリ。中身を取り込み /doc/<id>/assets/<path> で配信する
+                           （再登録で置き換え。省略時は登録済みの素材をそのまま残す。
+                           合計 500MB まで）
     --preserve-finished    レビュー中の再登録用。並行して届いた終了シグナルを保持する
   wait-comments            新規（status: open）コメントが来るまで待つ
     --timeout <sec>        タイムアウト秒。0 で無期限待機（デフォルト: 0）
@@ -209,11 +213,12 @@ async function main(): Promise<void> {
       });
       break;
     case 'publish-html':
-      rejectUnknownFlags(flags, ['input', 'document-id', 'title', 'preserve-finished']);
+      rejectUnknownFlags(flags, ['input', 'document-id', 'title', 'assets', 'preserve-finished']);
       publishHtml({
         input: flagStr(flags, 'input'),
         documentId: flagStr(flags, 'document-id'),
         title: flagStr(flags, 'title'),
+        assets: flagStr(flags, 'assets'),
         preserveFinished: flagBool(flags, 'preserve-finished'),
       });
       break;
