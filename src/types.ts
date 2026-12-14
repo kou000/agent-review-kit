@@ -144,6 +144,22 @@ export interface CommentCodeSnapshot {
   tokens?: FenceToken[][];
 }
 
+// Where on a /snapshot/<id> page a reply was written: the lines of that fix's
+// diff the user selected. A reply's own anchor is copied from its parent, so
+// without this the position would survive only as text in the body. The
+// snapshot page uses it to show the reply (and the agent's answer) under the
+// same lines. Line numbers are those of the snapshot's patch, so they keep
+// pointing at the right rows of that page even after later fixes move the
+// working tree on.
+export interface SnapshotAnchor {
+  // Id of the snapshot (see SnapshotMeta) whose page the reply was written on.
+  snapshotId: string;
+  file: string;
+  side: 'old' | 'new';
+  startLine: number;
+  endLine: number;
+}
+
 export interface ReviewComment {
   id: string;
   // An "overall" comment is not tied to any file or line: file/side and all
@@ -191,6 +207,9 @@ export interface ReviewComment {
   // line numbers) is copied from its parent, and parentId always points at a
   // top-level comment (threads are one level deep). Omitted/null = top-level.
   parentId?: string | null;
+  // See SnapshotAnchor. Only replies carry it. Omitted = not written on a
+  // snapshot page (backward compatible).
+  snapshotAnchor?: SnapshotAnchor;
   // See CommentAuthor. Omitted = 'user' (backward compatible).
   author?: CommentAuthor;
   // A review comment imported from the PR/MR (see ExternalSource). Imported

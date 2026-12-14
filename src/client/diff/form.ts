@@ -108,9 +108,10 @@ export function cancelForm() {
 
 // The comment body's header for a reply from the snapshot page: which fix,
 // which lines, and the selected code quoted. A reply's anchor is copied from
-// its parent (the server ignores position fields), so this text is the only
-// place the snapshot location travels to the agent. The quote keeps it
-// findable after later fixes shift the line numbers.
+// its parent (the server ignores position fields), so the agent reading the
+// reply would otherwise meet the parent's location first; the header puts the
+// snapshot location in the message itself. The quote keeps it findable after
+// later fixes shift the line numbers.
 function snapshotQuote(s, r) {
   const rangeText = r.startLine === r.endLine ? 'L' + r.startLine : 'L' + r.startLine + '-L' + r.endLine;
   const sideText = r.side === 'new' ? '変更後' : '変更前';
@@ -125,6 +126,27 @@ function snapshotQuote(s, r) {
   const lang = dot > r.file.lastIndexOf('/') ? r.file.slice(dot + 1) : '';
   head += '\n\n' + fence + lang + '\n' + text + '\n' + fence;
   return head;
+}
+
+// What the user typed in a reply from the snapshot page: the body minus the
+// snapshotQuote header. On that page the quoted lines are right above the
+// thread, so a one-line summary of the header would say nothing. Any other
+// body comes back unchanged.
+export function snapshotReplyText(body) {
+  const lines = String(body).split('\n');
+  if (!/^\*\*修正差分 #/.test(lines[0])) return body;
+  let i = 1;
+  while (i < lines.length && lines[i] === '') i++;
+  const open = /^(`{3,})/.exec(lines[i] || '');
+  if (open) {
+    // The closing fence is the bare backtick run (snapshotQuote picks one
+    // longer than any run inside the code).
+    i++;
+    while (i < lines.length && lines[i] !== open[1]) i++;
+    i++;
+  }
+  const rest = lines.slice(i).join('\n').trim();
+  return rest || body;
 }
 
 // Comment form on the /snapshot/<id> page. The comment is posted as a reply
@@ -171,14 +193,19 @@ function showSnapshotReplyForm(r, anchorRow) {
       body: snapshotQuote(s, r) + '\n\n' + text,
       intent: selectedIntent(wrap),
       images: images,
+      snapshotAnchor: {
+        snapshotId: s.id,
+        file: r.file,
+        side: r.side,
+        startLine: r.startLine,
+        endLine: r.endLine,
+      },
     }).then(function () {
-      // The standalone page has no thread view to refresh; confirm in place.
-      wrap.innerHTML =
-        '<div class="form-meta">送信しました。レビューページの対象コメントのスレッドに返信として追加され、エージェントに届きます。</div>' +
-        '<div class="buttons"><button class="cancel">閉じる</button></div>';
-      wrap.querySelector('.cancel').addEventListener('click', cancelForm);
-      state.selection = null;
-      clearSelectionHighlight();
+      // Remove the form (and its textarea) before refreshing: a still-mounted
+      // draft makes isEditingDraft() defer the refresh, and the new reply would
+      // not appear under its lines.
+      cancelForm();
+      refresh();
     }).catch(function (err) {
       alert('コメントの送信に失敗しました: ' + err);
       (wrap.querySelector('.submit') as any).disabled = false;
@@ -190,6 +217,16 @@ function showSnapshotReplyForm(r, anchorRow) {
   textarea.addEventListener('keydown', function (e) {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') submit();
   });
+}
+
+// The 返信 button under a thread on the snapshot page: the same form as a
+// line-number click on the thread's lines, so the follow-up carries the same
+// snapshotAnchor and shows up in that thread again.
+export function openSnapshotReplyForm(r) {
+  cancelForm();
+  const anchorRow = findRowFor(r.file, r.side, r.endLine);
+  if (!anchorRow) return;
+  showSnapshotReplyForm(r, anchorRow);
 }
 
 export function showCommentForm() {

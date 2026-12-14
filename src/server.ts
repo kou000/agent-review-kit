@@ -80,6 +80,7 @@ import {
   DiffData,
   HtmlTarget,
   ReviewComment,
+  SnapshotAnchor,
   commentAuthor,
 } from './types';
 
@@ -524,6 +525,47 @@ function validateIntent(v: unknown): { intent?: CommentIntent } | string {
   if (v === undefined || v === null) return {};
   if (v !== 'fix' && v !== 'question') return 'intent must be "fix" or "question"';
   return { intent: v };
+}
+
+/**
+ * Validate the optional `snapshotAnchor` of a reply posted from a
+ * /snapshot/<id> page (see SnapshotAnchor). Returns a spreadable fragment —
+ * `{}` when absent — or an error message. Unlike `code`, a malformed anchor is
+ * an error: the snapshot page places the reply by it, so storing a broken one
+ * would leave the user's question invisible where they wrote it. The path is
+ * rejected rather than truncated when too long, because a cut path would match
+ * no file of the page.
+ */
+function validateSnapshotAnchor(v: unknown): { snapshotAnchor?: SnapshotAnchor } | string {
+  if (v === undefined || v === null) return {};
+  if (typeof v !== 'object' || Array.isArray(v)) return 'snapshotAnchor must be an object';
+  const b = v as Record<string, unknown>;
+  if (typeof b.snapshotId !== 'string' || !SNAPSHOT_ID_RE.test(b.snapshotId)) {
+    return 'snapshotAnchor.snapshotId must be a snapshot id (snap_...)';
+  }
+  if (typeof b.file !== 'string' || !b.file || b.file.length > MAX_TARGET_FIELD) {
+    return 'snapshotAnchor.file must be a non-empty string';
+  }
+  if (b.side !== 'old' && b.side !== 'new') return 'snapshotAnchor.side must be "old" or "new"';
+  const { startLine, endLine } = b;
+  if (!Number.isInteger(startLine) || (startLine as number) < 1) {
+    return 'snapshotAnchor.startLine must be a positive integer';
+  }
+  if (!Number.isInteger(endLine) || (endLine as number) < 1) {
+    return 'snapshotAnchor.endLine must be a positive integer';
+  }
+  if ((startLine as number) > (endLine as number)) {
+    return 'snapshotAnchor.startLine must not be greater than endLine';
+  }
+  return {
+    snapshotAnchor: {
+      snapshotId: b.snapshotId,
+      file: b.file,
+      side: b.side,
+      startLine: startLine as number,
+      endLine: endLine as number,
+    },
+  };
 }
 
 /**
@@ -1556,6 +1598,18 @@ async function handle(
       parentId = body.parentId;
     }
 
+    // Only a reply needs it: a top-level comment's own anchor already says
+    // where it was written.
+    const snapshotAnchor = validateSnapshotAnchor(body.snapshotAnchor);
+    if (typeof snapshotAnchor === 'string') {
+      json(res, 400, { error: snapshotAnchor });
+      return;
+    }
+    if (snapshotAnchor.snapshotAnchor && parentId === undefined) {
+      json(res, 400, { error: 'snapshotAnchor is only accepted on a reply (parentId)' });
+      return;
+    }
+
     if (parentId !== undefined) {
       if (typeof body.body !== 'string' || !body.body.trim()) {
         json(res, 400, { error: 'body is required' });
@@ -1580,6 +1634,7 @@ async function handle(
           ...intent,
           ...images,
           ...fences,
+          ...snapshotAnchor,
         };
         comments.push(comment);
         return { kind: 'created', comment } as const;

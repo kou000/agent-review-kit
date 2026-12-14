@@ -22,6 +22,7 @@ import {
   renderFilePage,
   renderSnapshotPage,
 } from './diff/render.js';
+import { snapshotRefresh } from './diff/snapshotComments.js';
 import { renderTreePage } from './diff/treePage.js';
 import { docRefresh, initDocMode } from './doc/index.js';
 import { setDocPanelCollapsed } from './doc/panel.js';
@@ -185,7 +186,9 @@ export function isEditingDraft() {
 // Shared entry point: every "something changed, re-sync" call site uses
 // refresh(), so it dispatches on the page mode.
 export function refresh() {
-  return DOC ? docRefresh() : diffRefresh();
+  if (DOC) return docRefresh();
+  if (window.__SNAPSHOT__) return snapshotRefresh();
+  return diffRefresh();
 }
 
 /* ---------- topbar controls (settings gear + mode badge) ---------- */
@@ -741,8 +744,9 @@ function setupScrollTop() {
 // Standalone views: /commit/<sha> (window.__COMMIT__), /snapshot/<id>
 // (window.__SNAPSHOT__), /file/<path> (window.__FILE__) and /files
 // (window.__TREE__). All reuse the read-only renderers and skip the
-// interactive review chrome — no comments, forms, polling or reloads. Bail
-// out before any of that is wired.
+// interactive review chrome — no topbar controls or reloads. Bail out before
+// any of that is wired. The snapshot page alone polls comments: questions
+// asked on it are answered under its lines, and the answer arrives later.
 function main() {
   if (window.__COMMIT__ || window.__SNAPSHOT__ || window.__FILE__ || window.__TREE__) {
     restorePersistedWidths();
@@ -751,6 +755,10 @@ function main() {
     else if (window.__FILE__) renderFilePage();
     else renderTreePage();
     setupScrollTop();
+    if (window.__SNAPSHOT__) {
+      refresh();
+      state.refreshTimer = setInterval(refresh, 3000);
+    }
     return;
   }
 

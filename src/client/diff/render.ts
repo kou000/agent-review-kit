@@ -284,9 +284,10 @@ export function renderCommitPage() {
   buildReadOnlySidebar();
 }
 
-// Read-only render for the /snapshot/<id> page (window.__SNAPSHOT__ set):
-// one fix's diff, captured as a patch instead of a commit. The banner names
-// the review comment the fix responds to.
+// Render for the /snapshot/<id> page (window.__SNAPSHOT__ set): one fix's
+// diff, captured as a patch instead of a commit. The banner names the review
+// comment the fix responds to. Comments written on the page are filled in by
+// the polling (see snapshotComments.ts).
 export function renderSnapshotPage() {
   const s = window.__SNAPSHOT__;
   diffMeta.textContent = '修正 #' + s.seq + ' / ' + fmtDate(s.createdAt);
@@ -300,7 +301,8 @@ export function renderSnapshotPage() {
   banner.innerHTML =
     '<div class="commit-subject"></div><div class="commit-meta-line"></div>' +
     '<div class="snapshot-comment"></div>' +
-    '<div class="snapshot-hint">行番号をクリック（Shift+クリックで範囲）すると、この修正へのコメントを対象コメントのスレッドに返信として送れます</div>';
+    '<div class="snapshot-hint">行番号をクリック（Shift+クリックで範囲）すると、この修正へのコメントを対象コメントのスレッドに返信として送れます。' +
+    '送ったコメントとエージェントの回答はその行の下に表示されます</div>';
   banner.querySelector('.commit-subject').textContent =
     s.title || ('修正スナップショット #' + s.seq);
   banner.querySelector('.commit-meta-line').textContent =

@@ -408,6 +408,9 @@ export function commentCard(c: any, isReply?: boolean) {
           ? '上記の指摘の通り修正してください'
           : '上記のやりとりの通り修正してください',
         intent: 'fix',
+        // A request made on a reply written on a snapshot page is about the
+        // same lines, so that page lists it under them too.
+        snapshotAnchor: c.snapshotAnchor,
       })
         .then(refresh)
         .catch(function (err) {

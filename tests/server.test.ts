@@ -719,6 +719,136 @@ test('intent 省略時はフィールドごと省かれ、不正な値は 400 �
   assert.equal(bad.status, 400);
 });
 
+test('返信の snapshotAnchor は保存され、アンカーは親からのコピーのまま', async () => {
+  const post = (payload: Record<string, unknown>): Promise<Response> =>
+    fetch(`${baseUrl}/api/comments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  const parentRes = await post({
+    file: 'parent.ts',
+    side: 'new',
+    startLine: 3,
+    endLine: 4,
+    startDiffLine: 5,
+    endDiffLine: 6,
+    body: '修正対象のコメント',
+  });
+  assert.equal(parentRes.status, 201);
+  const parent = ((await parentRes.json()) as { comment: { id: string } }).comment;
+
+  const snapshotAnchor = {
+    snapshotId: 'snap_abc123',
+    file: 'src/fixed.ts',
+    side: 'old',
+    startLine: 10,
+    endLine: 12,
+  };
+  const replyRes = await post({
+    parentId: parent.id,
+    body: '修正差分のこの行は？',
+    // The page's selection is sent too; the reply's anchor still comes from
+    // the parent.
+    file: 'src/fixed.ts',
+    side: 'old',
+    startLine: 10,
+    endLine: 12,
+    startDiffLine: 1,
+    endDiffLine: 3,
+    snapshotAnchor,
+  });
+  assert.equal(replyRes.status, 201);
+  const reply = ((await replyRes.json()) as {
+    comment: {
+      id: string;
+      file: string;
+      side: string;
+      startLine: number;
+      endLine: number;
+      parentId: string;
+      snapshotAnchor?: Record<string, unknown>;
+    };
+  }).comment;
+  assert.equal(reply.parentId, parent.id);
+  assert.equal(reply.file, 'parent.ts');
+  assert.equal(reply.side, 'new');
+  assert.equal(reply.startLine, 3);
+  assert.equal(reply.endLine, 4);
+  assert.deepEqual(reply.snapshotAnchor, snapshotAnchor);
+
+  const all = ((await (await fetch(`${baseUrl}/api/comments`)).json()) as {
+    comments: { id: string; snapshotAnchor?: Record<string, unknown> }[];
+  }).comments;
+  assert.deepEqual(all.find((c) => c.id === reply.id)?.snapshotAnchor, snapshotAnchor);
+
+  // A reply to that reply is normalized to the top-level parent, and the
+  // anchor is per message: it is not inherited.
+  const followRes = await post({ parentId: reply.id, body: '追撃' });
+  assert.equal(followRes.status, 201);
+  const follow = ((await followRes.json()) as { comment: Record<string, unknown> }).comment;
+  assert.equal(follow.parentId, parent.id);
+  assert.ok(!('snapshotAnchor' in follow));
+});
+
+test('snapshotAnchor の不正な値と返信以外での指定は 400 になり、保存されない', async () => {
+  const parentRes = await fetch(`${baseUrl}/api/comments`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ body: 'snapshotAnchor 検証の親' }),
+  });
+  const parent = ((await parentRes.json()) as { comment: { id: string } }).comment;
+  const valid = { snapshotId: 'snap_abc123', file: 'a.ts', side: 'new', startLine: 1, endLine: 2 };
+  const cases: Array<[string, unknown]> = [
+    ['オブジェクトでない', 'snap_abc123'],
+    ['配列', [valid]],
+    ['snapshotId の形が違う', { ...valid, snapshotId: '../snap_abc123' }],
+    ['snapshotId が無い', { ...valid, snapshotId: undefined }],
+    ['file が空', { ...valid, file: '' }],
+    ['file が文字列でない', { ...valid, file: 1 }],
+    ['side が old/new 以外', { ...valid, side: 'both' }],
+    ['startLine が 0', { ...valid, startLine: 0 }],
+    ['startLine が負', { ...valid, startLine: -1 }],
+    ['endLine が小数', { ...valid, endLine: 1.5 }],
+    ['endLine が文字列', { ...valid, endLine: '2' }],
+    ['startLine > endLine', { ...valid, startLine: 3, endLine: 2 }],
+  ];
+  const before = ((await (await fetch(`${baseUrl}/api/comments`)).json()) as {
+    comments: unknown[];
+  }).comments.length;
+  for (const [label, snapshotAnchor] of cases) {
+    const res = await fetch(`${baseUrl}/api/comments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parentId: parent.id, body: 'x', snapshotAnchor }),
+    });
+    assert.equal(res.status, 400, label);
+  }
+
+  // A top-level comment's own anchor already says where it was written.
+  const top = await fetch(`${baseUrl}/api/comments`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ body: 'トップレベル', snapshotAnchor: valid }),
+  });
+  assert.equal(top.status, 400);
+
+  const after = ((await (await fetch(`${baseUrl}/api/comments`)).json()) as {
+    comments: unknown[];
+  }).comments.length;
+  assert.equal(after, before);
+
+  // Omitted (and null) leave the field off the stored reply.
+  const plain = await fetch(`${baseUrl}/api/comments`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ parentId: parent.id, body: '普通の返信', snapshotAnchor: null }),
+  });
+  assert.equal(plain.status, 201);
+  const comment = ((await plain.json()) as { comment: Record<string, unknown> }).comment;
+  assert.ok(!('snapshotAnchor' in comment));
+});
+
 test('readOnlyMode の間は intent が question に強制される', async () => {
   const setReadOnly = async (on: boolean): Promise<void> => {
     const res = await fetch(`${baseUrl}/api/settings`, {
